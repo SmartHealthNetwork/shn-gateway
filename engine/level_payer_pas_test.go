@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	shnsdk "github.com/SmartHealthNetwork/shn-sdk"
 )
@@ -52,6 +53,276 @@ func (p *levelPayer) wantSkippedWhen(t *testing.T, leg, corr, rule string, refus
 	if e.LegType != leg || e.CorrelationID != corr || e.Direction != "ingress" || !strings.Contains(e.Detail, rule) || len(e.Payload) != 0 {
 		t.Fatalf("want a %s event on %s (%s) naming %s with no payload, got %+v", LocalWriteSkippedEvent, leg, corr, rule, e)
 	}
+}
+
+// ---- the PAS line a row runs at ----
+
+// pasLines are the PAS lines a row runs at: the library default and each
+// later line.
+var pasLines = []string{"2.0", "2.1", "2.2"}
+
+// atPASLine makes p a payer gateway whose participant speaks PAS line, and
+// keeps its exchange record of each leg. At 2.0 the gateway is as every row
+// has always built it (no declared set: the library default line, a bare
+// request). At a later line it declares that line, each leg's request frame
+// claims it, as the requester's gateway frames a leg it routed at that line,
+// and the participant's system answers with that line's messages: the pended
+// $submit answer pendedAnswerAt builds and the decided inquiry answer
+// decidedInquiryAnswerAt builds.
+func (p *levelPayer) atPASLine(t *testing.T, line string) {
+	t.Helper()
+	p.records = &exchangeRecords{}
+	p.g.cfg.ExchangeObserved = p.records.observe
+	if line == "2.0" {
+		return
+	}
+	tok := "pa.pas@" + line
+	p.g.cfg.DeclaredContractVersions = []string{tok}
+	p.claim = tok
+	p.partner.respByPath[pasSubmitPath] = pendedAnswerAt(t, line)
+	p.partner.respByPath[pasInquirePath] = decidedInquiryAnswerAt(t, line, shnsdk.PASItemTraceSystem, "trace-1")
+}
+
+// wantPASLine asserts the leg ran at PAS line, read from what the payer
+// gateway produced, never from what the row asked for: its exchange record of
+// the leg names the line it settled for the answer (a request claiming a line
+// the gateway cannot answer at is answered, and recorded, at the line a bare
+// request gets) and records nothing carried to another line, and an answer
+// frame that states a contract token states that line's. The relayed answer
+// of the participant's own system states none. A leg that fell back to, or
+// was carried to, another line fails here.
+func (p *levelPayer) wantPASLine(t *testing.T, got payerAnswer, line string) {
+	t.Helper()
+	if xr := p.records.only(t); xr.ContractLine != line || len(xr.LineCarried) != 0 {
+		t.Fatalf("the payer gateway's record says the leg ran at PAS %q (carried %v), want %s", xr.ContractLine, xr.LineCarried, line)
+	}
+	if stamp := got.frame[shnsdk.FrameHeaderContractVersion]; stamp != "" && stamp != "pa.pas@"+line {
+		t.Fatalf("the answer frame is stamped %q, want pa.pas@%s", stamp, line)
+	}
+}
+
+// pendedAnswerAt is the payer's pended $submit answer at PAS line: the
+// reference payer's own pended answer at 2.0 (assemblyRealPending), and at a
+// later line the line's pended response (shnsdk.BuildPendedClaimResponseAtLineExact:
+// the outcome, the Task profile and its inputs as that line defines them) to
+// the submission built at that line, asking for an operative note and a
+// questionnaire about its item, one Task for each. Like the reference payer's
+// answer, it carries the submission's own entries after its own, so every
+// reference in it resolves to an entry: the builder's Bundle alone names the
+// payer Organization, the Patient and the Claim without carrying them, which a
+// gateway reading a 2.2 answer's graph refuses at structural and strict.
+func pendedAnswerAt(t *testing.T, line string) []byte {
+	t.Helper()
+	if line == "2.0" {
+		return []byte(assemblyRealPending)
+	}
+	request := originatorBuiltConformantBundleAtLine(t, line, "MBR-COVERED")
+	answers, err := shnsdk.PASAnswerRequestOf(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b struct {
+		Entry []struct {
+			FullURL  string `json:"fullUrl"`
+			Resource struct {
+				ResourceType string `json:"resourceType"`
+				Patient      struct {
+					Reference string `json:"reference"`
+				} `json:"patient"`
+			} `json:"resource"`
+		} `json:"entry"`
+	}
+	if err := json.Unmarshal(request, &b); err != nil || len(b.Entry) == 0 || b.Entry[0].Resource.ResourceType != "Claim" {
+		t.Fatalf("fixture: the submission at %s does not begin with its Claim (%v)", line, err)
+	}
+	claim := b.Entry[0]
+	payer := shnsdk.PASIdentifier{System: shnsdk.CMSPayerIdentity.System, Value: shnsdk.CMSPayerIdentity.Value}
+	pended, err := shnsdk.BuildPendedClaimResponseAtLineExact(line, shnsdk.PendedResponseInputs{
+		Correlation: "convergence-pas-submit-0001",
+		Created:     time.Date(2026, 6, 1, 12, 5, 0, 0, time.UTC),
+		Task: shnsdk.PendedTaskInputs{
+			Identifier: shnsdk.PASIdentifier{System: "urn:test:payer:pa-request", Value: "req-1"},
+			Status:     "requested", Patient: claim.Resource.Patient.Reference, Claim: claim.FullURL,
+			Requester: payer, Owner: payer, PayerURL: "https://payer.test/fhir",
+			AuthoredOn: time.Date(2026, 6, 1, 12, 5, 0, 0, time.UTC),
+			Items: []shnsdk.PendedItem{{Sequence: 1,
+				AttachmentCodes:       []shnsdk.PASCoding{{System: "http://loinc.org", Code: "11504-8", Display: "Surgical operation note"}},
+				QuestionnaireContexts: []string{"operative-diagnostic-report"}}},
+		},
+		Request: answers,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, req map[string]json.RawMessage
+	if err := json.Unmarshal(pended, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(request, &req); err != nil {
+		t.Fatal(err)
+	}
+	var own, theirs []json.RawMessage
+	if err := json.Unmarshal(out["entry"], &own); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(req["entry"], &theirs); err != nil {
+		t.Fatal(err)
+	}
+	out["entry"] = mustJSON(t, append(own, theirs...))
+	return mustJSON(t, out)
+}
+
+// wantAdditionalInformationRequest asserts answer is a pended answer asking
+// for more information: a collection Bundle whose first entry is a
+// ClaimResponse with an item under review action A4 (Pended), carrying a PAS
+// Task whose code is an attachment request; at a later line one Task for each
+// kind of request, an attachment and a questionnaire.
+func wantAdditionalInformationRequest(t *testing.T, answer []byte, line string) {
+	t.Helper()
+	var b struct {
+		Type  string `json:"type"`
+		Entry []struct {
+			Resource json.RawMessage `json:"resource"`
+		} `json:"entry"`
+	}
+	if err := json.Unmarshal(answer, &b); err != nil || b.Type != "collection" || len(b.Entry) == 0 {
+		t.Fatalf("fixture: the pended answer at %s is not a collection Bundle (%v)", line, err)
+	}
+	var first struct {
+		ResourceType string `json:"resourceType"`
+	}
+	_ = json.Unmarshal(b.Entry[0].Resource, &first)
+	if first.ResourceType != "ClaimResponse" || !bytes.Contains(b.Entry[0].Resource, []byte(`"code":"A4"`)) {
+		t.Fatalf("fixture: the pended answer at %s does not begin with a ClaimResponse pending an item (A4)", line)
+	}
+	tasks := map[string]bool{}
+	for _, e := range b.Entry {
+		var r struct {
+			ResourceType string `json:"resourceType"`
+			Code         struct {
+				Coding []struct {
+					System, Code string
+				} `json:"coding"`
+			} `json:"code"`
+		}
+		if json.Unmarshal(e.Resource, &r) != nil || r.ResourceType != "Task" {
+			continue
+		}
+		for _, c := range r.Code.Coding {
+			if c.System == pasTempCodesSystem && strings.HasPrefix(c.Code, "attachment-request-") {
+				if tasks[c.Code] && line != "2.0" {
+					t.Fatalf("fixture: the pended answer at %s asks for %s in two Tasks", line, c.Code)
+				}
+				tasks[c.Code] = true
+			}
+		}
+	}
+	if len(tasks) == 0 {
+		t.Fatalf("fixture: the pended answer at %s carries no attachment-request Task", line)
+	}
+	// At a later line the answer asks for an attachment and a questionnaire,
+	// one Task for each kind of request.
+	if line != "2.0" && (!tasks["attachment-request-code"] || !tasks["attachment-request-questionnaire"]) {
+		t.Fatalf("fixture: the pended answer at %s asks by %v, want one Task for each kind of request", line, tasks)
+	}
+}
+
+// wantEachInstanceOnceAndItemsTraced asserts answer, a PAS response Bundle,
+// holds each resource instance (resourceType and id) once, and that each of
+// its ClaimResponses' items repeats the sequence of an item of the Claim in
+// request.
+func wantEachInstanceOnceAndItemsTraced(t *testing.T, answer, request []byte) {
+	t.Helper()
+	type entries struct {
+		Entry []struct {
+			Resource struct {
+				ResourceType string `json:"resourceType"`
+				ID           string `json:"id"`
+				Item         []struct {
+					Sequence     int `json:"sequence"`
+					ItemSequence int `json:"itemSequence"`
+				} `json:"item"`
+			} `json:"resource"`
+		} `json:"entry"`
+	}
+	var a, r entries
+	if err := json.Unmarshal(answer, &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(request, &r); err != nil {
+		t.Fatal(err)
+	}
+	claimed := map[int]bool{}
+	for _, e := range r.Entry {
+		if e.Resource.ResourceType == "Claim" {
+			for _, it := range e.Resource.Item {
+				claimed[it.Sequence] = true
+			}
+			break
+		}
+	}
+	seen := map[string]bool{}
+	traced := 0
+	for _, e := range a.Entry {
+		key := e.Resource.ResourceType + "/" + e.Resource.ID
+		if e.Resource.ID != "" && seen[key] {
+			t.Fatalf("fixture: the answer holds %s twice", key)
+		}
+		seen[key] = true
+		if e.Resource.ResourceType != "ClaimResponse" {
+			continue
+		}
+		for _, it := range e.Resource.Item {
+			if !claimed[it.ItemSequence] {
+				t.Fatalf("fixture: ClaimResponse item %d repeats no item sequence of the request's Claim", it.ItemSequence)
+			}
+			traced++
+		}
+	}
+	if traced == 0 {
+		t.Fatal("fixture: the answer's ClaimResponse has no item")
+	}
+}
+
+// decidedInquiryAnswerAt is the payer's decided inquiry answer at PAS line,
+// each ClaimResponse item echoing the trace number system|value: at 2.0 and
+// 2.1 one response Bundle (the 2.0.1 and 2.1.0 $inquire return), at 2.2 a
+// Parameters of response Bundles (2.2.1's).
+func decidedInquiryAnswerAt(t *testing.T, line, system, value string) []byte {
+	t.Helper()
+	if line == "2.0" {
+		return decidedAnswer(t)
+	}
+	fixture := "pas-inquiry-response-2.0.json"
+	if line == "2.2" {
+		fixture = "pas-inquiry-response-2.2.json"
+	}
+	return answerEchoingTrace(t, inquiryFixture(t, fixture), system, value)
+}
+
+// inquiryAtLineWith is the inquiry built at PAS line
+// (originatorBuiltInquiryBundleAtLine) with edit applied to its decoded JSON.
+func inquiryAtLineWith(t *testing.T, line string, edit func(t *testing.T, b map[string]any)) []byte {
+	t.Helper()
+	var b map[string]any
+	if err := json.Unmarshal(originatorBuiltInquiryBundleAtLine(t, line, "MBR-COVERED"), &b); err != nil {
+		t.Fatal(err)
+	}
+	edit(t, b)
+	return mustJSON(t, b)
+}
+
+// inquiryEntry is the resource of b's first entry of resource type rt.
+func inquiryEntry(t *testing.T, b map[string]any, rt string) (entry, resource map[string]any) {
+	t.Helper()
+	for _, e := range b["entry"].([]any) {
+		m := e.(map[string]any)
+		if r := m["resource"].(map[string]any); r["resourceType"] == rt {
+			return m, r
+		}
+	}
+	t.Fatalf("fixture: the inquiry carries no %s", rt)
+	return nil, nil
 }
 
 // ---- $submit: the request ----
@@ -167,7 +438,13 @@ func TestLevelPayerPASUpdate_UnattestedItem(t *testing.T) {
 // named resource types removed, and the prior authorization it amends.
 func updateBundle(t *testing.T, removeTypes ...string) ([]byte, string) {
 	t.Helper()
-	raw := originatorBuiltConformantUpdateBundle(t)
+	return updateBundleAt(t, "2.0", removeTypes...)
+}
+
+// updateBundleAt is updateBundle built at PAS line.
+func updateBundleAt(t *testing.T, line string, removeTypes ...string) ([]byte, string) {
+	t.Helper()
+	raw := originatorBuiltConformantUpdateBundleAtLine(t, line, "convergence-pas-update-0001", "convergence-pas-submit-0001")
 	f, status, msg := parseConformantPASUpdateFacts(raw)
 	if status != 0 || f.relatedClaim == "" {
 		t.Fatalf("fixture: %d %s, related %q", status, msg, f.relatedClaim)
@@ -227,7 +504,14 @@ func TestLevelPayerPASUpdate_Provenance(t *testing.T) {
 // on its first entry of resource type rt.
 func updateBundleSetting(t *testing.T, rt, key string, value any) []byte {
 	t.Helper()
-	raw, _ := updateBundle(t)
+	return updateBundleSettingAt(t, "2.0", rt, key, value)
+}
+
+// updateBundleSettingAt is updateBundleSetting on the amendment built at PAS
+// line.
+func updateBundleSettingAt(t *testing.T, line, rt, key string, value any) []byte {
+	t.Helper()
+	raw, _ := updateBundleAt(t, line)
 	var b map[string]any
 	if err := json.Unmarshal(raw, &b); err != nil {
 		t.Fatal(err)
@@ -248,21 +532,41 @@ func updateBundleSetting(t *testing.T, rt, key string, value any) []byte {
 // fit; strict refuses with the status and body it has always given.
 func TestLevelPayerPASUpdate_WrongTypedContent(t *testing.T) {
 	t.Parallel()
-	_, related := updateBundle(t)
+	levelPayerPASUpdateWrongTypedContent(t, "2.0")
+}
+
+// TestLevelPayerPASUpdate_WrongTypedContent at PAS 2.1.
+func TestLevelPayerPASUpdate_WrongTypedContent_AtLine21(t *testing.T) {
+	t.Parallel()
+	levelPayerPASUpdateWrongTypedContent(t, "2.1")
+}
+
+// TestLevelPayerPASUpdate_WrongTypedContent at PAS 2.2.
+func TestLevelPayerPASUpdate_WrongTypedContent_AtLine22(t *testing.T) {
+	t.Parallel()
+	levelPayerPASUpdateWrongTypedContent(t, "2.2")
+}
+
+// levelPayerPASUpdateWrongTypedContent is TestLevelPayerPASUpdate_WrongTypedContent
+// at PAS line, on the amendment built at that line.
+func levelPayerPASUpdateWrongTypedContent(t *testing.T, line string) {
+	_, related := updateBundleAt(t, line)
 	rows := map[string]struct {
 		body []byte
 		msg  string
 	}{
-		"Provenance.policy":        {updateBundleSetting(t, "Provenance", "policy", "x"), "parse update Provenance entry failed"},
-		"QuestionnaireResponse.id": {updateBundleSetting(t, "QuestionnaireResponse", "id", 7), "parse update QR entry failed"},
-		"Claim.identifier":         {updateBundleSetting(t, "Claim", "identifier", 5), "parse update Claim entry failed"},
+		"Provenance.policy":        {updateBundleSettingAt(t, line, "Provenance", "policy", "x"), "parse update Provenance entry failed"},
+		"QuestionnaireResponse.id": {updateBundleSettingAt(t, line, "QuestionnaireResponse", "id", 7), "parse update QR entry failed"},
+		"Claim.identifier":         {updateBundleSettingAt(t, line, "Claim", "identifier", 5), "parse update Claim entry failed"},
 	}
 	for name, row := range rows {
 		for _, level := range allLevels {
 			t.Run(name+"/"+level.String(), func(t *testing.T) {
 				p := newLevelPayer(t, level)
+				p.atPASLine(t, line)
 				p.seedPend(t, related)
 				got := p.send(t, "pas-claim-update", "", row.body)
+				p.wantPASLine(t, got, line)
 				p.wantRequestRow(t, "pas-claim-update", got, row.body, pasSubmitPath, RuleRequestShape, http.StatusBadRequest, row.msg)
 			})
 		}
@@ -520,12 +824,43 @@ func TestLevelPayerPAS_DecidedAnswerRelayedUnreadWritesNothing(t *testing.T) {
 // is skipped: the rows above are not vacuous.
 func TestLevelPayerPAS_ReadableAnswerIsWritten(t *testing.T) {
 	t.Parallel()
+	levelPayerPASReadableAnswerIsWritten(t, "2.0")
+}
+
+// TestLevelPayerPAS_ReadableAnswerIsWritten at PAS 2.1.
+func TestLevelPayerPAS_ReadableAnswerIsWritten_AtLine21(t *testing.T) {
+	t.Parallel()
+	levelPayerPASReadableAnswerIsWritten(t, "2.1")
+}
+
+// TestLevelPayerPAS_ReadableAnswerIsWritten at PAS 2.2.
+func TestLevelPayerPAS_ReadableAnswerIsWritten_AtLine22(t *testing.T) {
+	t.Parallel()
+	levelPayerPASReadableAnswerIsWritten(t, "2.2")
+}
+
+// levelPayerPASReadableAnswerIsWritten is TestLevelPayerPAS_ReadableAnswerIsWritten
+// at PAS line: the requests are built at that line and the pended answer is
+// the line's own (pendedAnswerAt). The approval is the same at every line:
+// the PAS ClaimResponse profile differs across 2.0.1, 2.1.0 and 2.2.1 only in
+// ClaimResponse.request, which fixturePASResponse states, and "complete" is in
+// each line's outcome value set.
+func levelPayerPASReadableAnswerIsWritten(t *testing.T, line string) {
 	approved := fixturePASResponse(t, approvedClaimResponse(nil), true)
+	pended := pendedAnswerAt(t, line)
+	wantAdditionalInformationRequest(t, pended, line)
+	submitted := originatorBuiltConformantBundleAtLine(t, line, "MBR-COVERED")
+	amended, _ := updateBundleAt(t, line)
+	wantEachInstanceOnceAndItemsTraced(t, pended, submitted)
+	wantEachInstanceOnceAndItemsTraced(t, approved, submitted)
+	wantEachInstanceOnceAndItemsTraced(t, approved, amended)
 	for _, level := range allLevels {
 		t.Run("submit pended/"+level.String(), func(t *testing.T) {
 			p := newLevelPayer(t, level)
-			got := p.send(t, "pas-claim", "", originatorBuiltConformantBundle(t, "MBR-COVERED"))
-			if got.status != http.StatusOK || !bytes.Equal(got.body, []byte(assemblyRealPending)) {
+			p.atPASLine(t, line)
+			got := p.send(t, "pas-claim", "", originatorBuiltConformantBundleAtLine(t, line, "MBR-COVERED"))
+			p.wantPASLine(t, got, line)
+			if got.status != http.StatusOK || !bytes.Equal(got.body, pended) {
 				t.Fatalf("answer %d %s", got.status, got.body)
 			}
 			if rec, found := p.pendOf(t, got.corr); !found || rec.State != PendStatePended {
@@ -537,8 +872,10 @@ func TestLevelPayerPAS_ReadableAnswerIsWritten(t *testing.T) {
 		})
 		t.Run("submit decided/"+level.String(), func(t *testing.T) {
 			p := newLevelPayer(t, level)
+			p.atPASLine(t, line)
 			p.partner.respByPath[pasSubmitPath] = approved
-			got := p.send(t, "pas-claim", "", originatorBuiltConformantBundle(t, "MBR-COVERED"))
+			got := p.send(t, "pas-claim", "", originatorBuiltConformantBundleAtLine(t, line, "MBR-COVERED"))
+			p.wantPASLine(t, got, line)
 			if got.status != http.StatusOK || !bytes.Equal(got.body, approved) {
 				t.Fatalf("answer %d %s", got.status, got.body)
 			}
@@ -551,10 +888,13 @@ func TestLevelPayerPAS_ReadableAnswerIsWritten(t *testing.T) {
 		})
 		t.Run("update decided/"+level.String(), func(t *testing.T) {
 			p := newLevelPayer(t, level)
-			request, related := updateBundle(t)
+			p.atPASLine(t, line)
+			request, related := updateBundleAt(t, line)
 			p.seedPend(t, related)
 			p.partner.respByPath[pasSubmitPath] = approved
-			if got := p.send(t, "pas-claim-update", "", request); got.status != http.StatusOK || !bytes.Equal(got.body, approved) {
+			got := p.send(t, "pas-claim-update", "", request)
+			p.wantPASLine(t, got, line)
+			if got.status != http.StatusOK || !bytes.Equal(got.body, approved) {
 				t.Fatalf("answer %d %s", got.status, got.body)
 			}
 			if rec, found := p.pendOf(t, related); !found || rec.State != PendStateDecided {
@@ -593,26 +933,54 @@ func inquiryWith(t *testing.T, old, new string) []byte {
 
 // The inquiry's own shape and consistency. The subject is
 // Claim.patient.
+//
+// Each row runs at every PAS line: at 2.0 on the minimal inquiry it always ran
+// on, and at 2.1 and 2.2 on the inquiry built at that line
+// (originatorBuiltInquiryBundleAtLine) with the row's one change, answered by
+// that line's inquiry answer.
 func TestLevelPayerInquire_RequestContent(t *testing.T) {
 	t.Parallel()
 	rows := map[string]struct {
-		body   []byte
+		at20   []byte
+		edit   func(t *testing.T, b map[string]any)
 		rule   string
 		status int
 		msg    string
 	}{
-		"not a collection":     {inquiryWith(t, `"type":"collection"`, `"type":"searchset"`), RuleRequestShape, http.StatusBadRequest, "PAS inquiry Bundle is not a collection"},
-		"entry request":        {inquiryWith(t, `{"fullUrl":"urn:uuid:patient",`, `{"fullUrl":"urn:uuid:patient","request":{"method":"GET","url":"Patient/MBR-COVERED"},`), RuleRequestShape, http.StatusBadRequest, "PAS inquiry Bundle entries carry no request or response"},
-		"not preauthorization": {inquiryWith(t, `"use":"preauthorization"`, `"use":"claim"`), RuleRequestShape, http.StatusBadRequest, "PAS inquiry Claim is not a preauthorization"},
-		"another patient":      {inquiryBundle("MBR-COVERED", "MBR-UC04", "TRN-1", "72148"), RulePatientMixed, http.StatusForbidden, "inconsistent patient in PAS inquiry"},
+		"not a collection": {inquiryWith(t, `"type":"collection"`, `"type":"searchset"`),
+			func(t *testing.T, b map[string]any) { b["type"] = "searchset" },
+			RuleRequestShape, http.StatusBadRequest, "PAS inquiry Bundle is not a collection"},
+		"entry request": {inquiryWith(t, `{"fullUrl":"urn:uuid:patient",`, `{"fullUrl":"urn:uuid:patient","request":{"method":"GET","url":"Patient/MBR-COVERED"},`),
+			func(t *testing.T, b map[string]any) {
+				e, _ := inquiryEntry(t, b, "Patient")
+				e["request"] = map[string]any{"method": "GET", "url": "Patient/MBR-COVERED"}
+			},
+			RuleRequestShape, http.StatusBadRequest, "PAS inquiry Bundle entries carry no request or response"},
+		"not preauthorization": {inquiryWith(t, `"use":"preauthorization"`, `"use":"claim"`),
+			func(t *testing.T, b map[string]any) { _, c := inquiryEntry(t, b, "Claim"); c["use"] = "claim" },
+			RuleRequestShape, http.StatusBadRequest, "PAS inquiry Claim is not a preauthorization"},
+		"another patient": {inquiryBundle("MBR-COVERED", "MBR-UC04", "TRN-1", "72148"),
+			func(t *testing.T, b map[string]any) {
+				_, c := inquiryEntry(t, b, "Coverage")
+				c["beneficiary"] = map[string]any{"reference": "Patient/MBR-UC04"}
+			},
+			RulePatientMixed, http.StatusForbidden, "inconsistent patient in PAS inquiry"},
 	}
 	for name, row := range rows {
-		for _, level := range allLevels {
-			t.Run(name+"/"+level.String(), func(t *testing.T) {
-				p := newLevelPayer(t, level)
-				got := p.send(t, "pas-claim-inquire", "", row.body)
-				p.wantRequestRow(t, "pas-claim-inquire", got, row.body, pasInquirePath, row.rule, row.status, row.msg)
-			})
+		for _, line := range pasLines {
+			body := row.at20
+			if line != "2.0" {
+				body = inquiryAtLineWith(t, line, row.edit)
+			}
+			for _, level := range allLevels {
+				t.Run(name+"/"+line+"/"+level.String(), func(t *testing.T) {
+					p := newLevelPayer(t, level)
+					p.atPASLine(t, line)
+					got := p.send(t, "pas-claim-inquire", "", body)
+					p.wantPASLine(t, got, line)
+					p.wantRequestRow(t, "pas-claim-inquire", got, body, pasInquirePath, row.rule, row.status, row.msg)
+				})
+			}
 		}
 	}
 }

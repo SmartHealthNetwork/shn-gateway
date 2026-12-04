@@ -370,22 +370,6 @@ func TestCDexRequest_APayerThatTakesNoSubmissionGetsItsTaskCarriedExactly(t *tes
 	}
 }
 
-// RequesterHeader's value: the payer's id alone when the registry attests no
-// identity for it, and each identity as system|value, space-separated, in a
-// quoted-string otherwise, a quote or backslash escaped.
-func TestRequesterHeaderValue(t *testing.T) {
-	for want, ids := range map[string][]shnsdk.PayerIdentifier{
-		"payer-x":                            nil,
-		`payer-x; identifiers="s1|v1"`:       {{System: "s1", Value: "v1"}},
-		`payer-x; identifiers="s1|v1 s2|v2"`: {{System: "s1", Value: "v1"}, {System: "s2", Value: "v2"}},
-		`payer-x; identifiers="s\"q|v\\b"`:   {{System: `s"q`, Value: `v\b`}},
-	} {
-		if got := requesterHeaderValue("payer-x", ids); got != want {
-			t.Errorf("requesterHeaderValue(%v) = %q, want %q", ids, got, want)
-		}
-	}
-}
-
 // A Task whose payer-url the gateway cannot tell how to re-key is carried
 // exactly, the reason recorded: a payer-url that is not a valueUrl, and two
 // payer-url inputs. The record's editsNotMade names it, and nothing is

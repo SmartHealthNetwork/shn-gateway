@@ -73,6 +73,9 @@ type PgStore struct {
 	// lastCDexRequestPurge throttles the CDex request record's own lazy sweep,
 	// separate from the other two for the same reason.
 	lastCDexRequestPurge time.Time
+	// lastDTRIssuerPurge throttles the DTR issuer record's own lazy sweep,
+	// separate from the others for the same reason.
+	lastDTRIssuerPurge time.Time
 }
 
 // NewPgStore runs EnsureSchema (the fail-fast: pgxpool.New is lazy and does not
@@ -234,6 +237,38 @@ CREATE TABLE IF NOT EXISTS gw_cdex_request (
 -- its own participant says whether another participant's request holds it.
 CREATE INDEX IF NOT EXISTS gw_cdex_request_by_tracking ON gw_cdex_request (holder_id, tracking_system, tracking_value);
 CREATE INDEX IF NOT EXISTS gw_cdex_request_retention ON gw_cdex_request (holder_id, changed_at);
+-- gw_dtr_issuer is the record of which payer issued each questionnaire
+-- canonical this holder's gateway carried in a DTR package answer
+-- (engine.DTRIssuerStore): one row per canonical (url and version, '' when the
+-- resource states none), holding the payer and the pa.dtr line the package was
+-- carried at. A plain-route call naming the canonical is routed to that payer.
+-- Shared across the holder's replicas and durable, so a call landing on another
+-- replica, or after a restart, still routes.
+--
+-- SCALARS ONLY — NO OPAQUE COLUMN (AI-1, ddl_fence): the canonical, the payer,
+-- the line, a flag and a time; nothing of the questionnaire's content and no
+-- patient value.
+--
+-- conflicted marks a canonical two payers' packages carried: it names no one
+-- payer, and its first payer and line are kept, never overwritten. Retention
+-- counts from changed_at, the store's OWN clock (the record, its refresh by the
+-- same payer, or the conflict), for the pend ledger's six months.
+--
+-- The CHECK is the backstop for engine.MaxDTRCanonicalBytes: the canonical is
+-- payer-supplied and part of the primary key. Callers and both stores refuse an
+-- oversized one first.
+CREATE TABLE IF NOT EXISTS gw_dtr_issuer (
+    holder_id         TEXT NOT NULL,
+    canonical_url     TEXT NOT NULL,
+    canonical_version TEXT NOT NULL,
+    payer_id          TEXT NOT NULL,
+    line              TEXT NOT NULL,
+    conflicted        BOOLEAN NOT NULL DEFAULT false,
+    changed_at        TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (holder_id, canonical_url, canonical_version),
+    CHECK (octet_length(canonical_url) + octet_length(canonical_version) <= 1024)
+);
+CREATE INDEX IF NOT EXISTS gw_dtr_issuer_retention ON gw_dtr_issuer (holder_id, changed_at);
 -- gw_pa_continuation_item is the item map: one row per line the submission
 -- carried, with the sequence it was submitted under, the product it asked for,
 -- its date of service and the trace number the payer echoes. It is what a later

@@ -43,9 +43,14 @@ answers `404` like any unmapped path, and `verify.sh` checks it. The published i
 (`ghcr.io/smarthealthnetwork/shn-validator`) carry the setting from `2.0-26a7c6ca61d9`,
 `2.1-26a7c6ca61d9` and `2.2-26a7c6ca61d9` on. An image published earlier, tagged
 `<line>-a519ffe2beec` or `<line>-2bea25734d47`, still serves the endpoint. If you run one,
-move to your line's current tag, or set `SPRING_AI_MCP_SERVER_ENABLED=false` in its
-environment (the supervisor passes the environment through to Java unchanged). Either way,
-keep the sidecar off any published port, as `deploy/bundle/compose.yml` does.
+move to the tag your gateway release's notes name for your line, or set
+`SPRING_AI_MCP_SERVER_ENABLED=false` in its environment (the supervisor passes the environment
+through to Java unchanged). Either way, keep the sidecar off any published port, as
+`deploy/bundle/compose.yml` does.
+
+A published tag pairs with the gateway release whose notes name it, or a later one. Run the
+tags your gateway release's notes name, and move to newer ones when you move the gateway: an
+earlier gateway may read a newer validator's answers differently.
 
 After admission, TCP streams preserve the original HTTP bytes, Host, profile query,
 response status, headers and body without replay or URL rewriting. Up to 256 pending
@@ -84,7 +89,15 @@ corrections in `backport/`: the explicit-profile correction, and the regex guard
 `org.hl7.fhir.core` 7.0.3, verbatim, which stops a CPU-starved validator flipping a
 verdict on a valid primitive value under about 1,000 characters. Its pinned build-only compiler replaces those classes while preserving the
 other archive members; a pin on the JAR, the classes or the sources fails the build on
-any HAPI bump until someone looks, and core 7.0 or later deletes the regex part. Each
+any HAPI bump until someone looks, and core 7.0 or later deletes the regex part. The same
+build replaces the WAR's Tomcat jars (`tomcat-embed-core`, `-el` and `-websocket` 11.0.22,
+which carry CRITICAL findings) with the unmodified 11.0.25 jars, fetched from Maven Central
+by checksum, each in its predecessor's place in the archive (the launcher reads nested jars
+in archive order, and Tomcat's servlet classes must stay ahead of the servlet API jar in
+`WEB-INF/lib-provided/`), and names them in `WEB-INF/classpath.idx`; the build, the backport
+cache and the Kit runtime refuse a WAR holding any other Tomcat jar, or one behind that
+jar, and the evaluation image's verifier pins the whole WAR by its hash. A HAPI image that ships
+Tomcat 11.0.25 or later deletes this part. Each
 runtime image carries `/app/backport-provenance.json` with source, compiler/platform,
 class, nested-JAR and platform-specific WAR identities. Runtime uses that WAR
 without an overlay or another Java process. Source and Apache license ship with

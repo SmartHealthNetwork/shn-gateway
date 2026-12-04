@@ -47,19 +47,44 @@ func (g *Gateway) handleDTRInbound(w http.ResponseWriter, r *http.Request, env s
 		}
 		subjectPCI = pci
 	case shnsdk.FrameOperationNextQuestion:
-		subject, ok := framedNextQuestionSubject(reqJSON)
-		if !ok {
-			g.refuseInbound(w, r, legDTR, env, tok, answerTok, http.StatusBadRequest, "parse next-question input failed", nil)
+		subject, read := framedNextQuestionSubject(reqJSON)
+		if read != nextQuestionInputRead {
+			// Refused at every level on its primitive: input that repeats a
+			// member name, or carries its QuestionnaireResponse under more
+			// than one registered name, can be read two ways (integrity);
+			// input past the relay's carrying limits is refused on limit,
+			// saying which; any other input it cannot read names no
+			// QuestionnaireResponse whose patient can be bound (authority).
+			msg := "parse next-question input failed"
+			var limit *relay.LimitError
+			switch err := scanMessage(reqJSON); {
+			case read == nextQuestionReadTwoWays:
+				exchangeOf(ctx).refusing(RefusalIntegrity)
+				msg = errNextQuestionTwoWays
+			case errors.Is(err, relay.ErrDuplicateKey):
+				exchangeOf(ctx).refusing(RefusalIntegrity)
+			case errors.As(err, &limit):
+				exchangeOf(ctx).refusing(RefusalLimit)
+				msg = "next-question request is past the relay's carrying limits: it " + limit.Limit()
+			default:
+				exchangeOf(ctx).refusing(RefusalAuthority)
+			}
+			g.refuseInbound(w, r, legDTR, env, tok, answerTok, http.StatusBadRequest, msg, nil)
 			return
 		}
 		nextQuestionSubject, isNextQuestion = subject, true
 	case "":
 		// The older request envelope (a canonical and a coverage in place of the
 		// operation's own input) is no longer read: a request that names no
-		// operation is refused, and the refusal names what to send.
+		// operation is refused, and the refusal names what to send. The
+		// network has no route for it on this leg: routing, as frameRefusalRule
+		// records a line the recipient does not serve.
+		exchangeOf(ctx).refusing(RefusalRouting)
 		g.refuseInbound(w, r, legDTR, env, tok, answerTok, http.StatusBadRequest, refusalDTRUnframed, nil)
 		return
 	default:
+		// An operation this payer's DTR leg does not serve: routing.
+		exchangeOf(ctx).refusing(RefusalRouting)
 		g.refuseInbound(w, r, legDTR, env, tok, answerTok, http.StatusBadRequest, "unsupported DTR operation", nil)
 		return
 	}
@@ -163,6 +188,7 @@ var (
 		"questionnaire-package request names a coverage beneficiary or order subject that is not a Patient reference"}
 	errNotCoverage     = packagePatientsRefused{http.StatusBadRequest, "questionnaire-package coverage parameter is not a Coverage"}
 	errParseParameters = packagePatientsRefused{http.StatusBadRequest, "parse questionnaire-package parameters failed"}
+	errNoPatient       = packagePatientsRefused{http.StatusBadRequest, "questionnaire-package request names no patient"}
 	errPatientNoID     = packagePatientsRefused{http.StatusBadRequest,
 		"questionnaire-package request carries a Patient resource with no id, which cannot be bound to the authorized patient"}
 )
@@ -189,9 +215,11 @@ func patientMember(ref string) (string, bool) {
 // A content defect the walk meets (packageDefect) does not stop it: the
 // resource or reference that has it names no member, and the defect is kept,
 // in document order, for bindPackageParameters to judge once it knows whether
-// the request has a subject at all. A defect that cannot be skipped (a body
-// that cannot be read, or a coverage parameter that cannot be read) stops the
-// walk.
+// the request has a subject at all. A shape the walk cannot read past stops
+// it: a parameter, part or Bundle entry list that is not a list, an element
+// of one that is not an object, and a resource or coverage parameter that is
+// not an object. What lies past a stop is unknown, never read as naming no
+// one.
 type packagePatients struct {
 	d       *relay.Document
 	members map[string]bool
@@ -248,8 +276,16 @@ func (p *packagePatients) resource(n relay.NodeID) *packagePatientsRefused {
 			p.add(id)
 		}
 	case "Bundle":
+		// Entries the walk cannot read could name any patient: a stop, never
+		// read as naming no one.
 		if entries, ok := d.Member(n, "entry"); ok {
+			if d.Kind(entries) != relay.KindArray {
+				return &errParseParameters
+			}
 			for _, e := range d.Elems(entries) {
+				if d.Kind(e) != relay.KindObject {
+					return &errParseParameters
+				}
 				if r, ok := d.Member(e, "resource"); ok {
 					if refused := p.resource(r); refused != nil {
 						return refused
@@ -258,8 +294,13 @@ func (p *packagePatients) resource(n relay.NodeID) *packagePatientsRefused {
 			}
 		}
 	case "Parameters":
-		if _, refused := p.parameters(n); refused != nil {
-			return refused
+		// A nested Parameters' coverage parameters are not the request's:
+		// only a top-level one names the request's coverage. One with no
+		// parameter names no one.
+		if params, ok := d.Member(n, "parameter"); ok {
+			if _, refused := p.parameterList(params, false); refused != nil {
+				return refused
+			}
 		}
 	}
 	for _, key := range patientBearing {
@@ -281,12 +322,13 @@ func (p *packagePatients) resource(n relay.NodeID) *packagePatientsRefused {
 	return nil
 }
 
-// parameters records the patients of every resource in a Parameters and
-// counts its coverage parameters.
+// parameters records the patients of every resource in the request's
+// Parameters and counts its coverage parameters. A Parameters with no
+// parameter names no one (parameter is 0..*): it is read whole, not a stop.
 func (p *packagePatients) parameters(n relay.NodeID) (coverages int, refused *packagePatientsRefused) {
 	params, ok := p.d.Member(n, "parameter")
 	if !ok {
-		return 0, &errParseParameters
+		return 0, nil
 	}
 	return p.parameterList(params, true)
 }
@@ -305,11 +347,11 @@ func (p *packagePatients) parameterList(arr relay.NodeID, top bool) (coverages i
 		if res, ok := d.Member(param, "resource"); ok {
 			isCoverage := top && docText(d, param, "name") == "coverage"
 			if isCoverage {
-				// A coverage parameter that cannot be read refuses at every
-				// level. One that is not a Coverage is the request's own shape
-				// (RuleRequestShape) and names no coverage: the request is
-				// already routed here. A Coverage with no beneficiary is the
-				// request's own shape too.
+				// A coverage parameter that cannot be read stops the walk
+				// (bindPackageParameters judges the stop). One that is not a
+				// Coverage is the request's own shape (RuleRequestShape) and
+				// names no coverage: the request is already routed here. A
+				// Coverage with no beneficiary is the request's own shape too.
 				switch {
 				case d.Kind(res) != relay.KindObject:
 					return 0, &errNotCoverage
@@ -368,51 +410,63 @@ func docText(d *relay.Document, obj relay.NodeID, key string) string {
 //
 // The request's subject is the patient its first coverage's beneficiary
 // names, else the first patient it names, bound by this payer's own system
-// (RuleSubjectPCI when the participant requires known members). That, a request
-// that cannot be read and a coverage parameter that cannot be read refuse at
-// every level. The rest is the request's own content, not checked at none and
-// recorded at observe: no coverage, a coverage parameter that is not a
-// Coverage, a Coverage with no beneficiary, a
-// patient-bearing reference naming no Patient and a Patient with no id
-// (RuleRequestShape, refused at structural and strict), and more than one
-// patient (RulePatientMixed, refused at strict), each refusal with strict's
-// status and body. Where it is not refused, the request is bound by its subject
-// and forwarded as sent; a request left with no subject at all refuses at every
-// level, with strict's refusal.
+// (RuleSubjectPCI when the participant requires known members). Each refusal
+// at every level names its network primitive:
+//   - a body that is not one JSON document, or not a Parameters, names no
+//     patient this gateway can read (authority);
+//   - one that repeats a member name can be read two ways (integrity);
+//   - one past the relay's carrying limits is refused on limit, saying which;
+//   - a request whose subject is not bound, because nothing names it or the
+//     walk stopped before a coverage bound it (a coverage past the stop would
+//     decide it), is refused on authority with the first defect in document
+//     order, the stop's own or "names no patient" last.
+//
+// The rest is the request's own content, not checked at none and recorded at
+// observe: no coverage, a coverage parameter that is not a Coverage, a
+// Coverage with no beneficiary, a patient-bearing reference naming no Patient,
+// a Patient with no id and, once a coverage has bound the subject, a shape the
+// walk cannot read past (RuleRequestShape, refused at structural and strict),
+// and more than one patient (RulePatientMixed, refused at strict), each
+// refusal with strict's status and body. Where it is not refused, the request
+// is bound by its subject and forwarded as sent.
 func (g *Gateway) bindPackageParameters(ctx context.Context, body []byte) (pci string, status int, msg string) {
 	d, err := relay.Doc(relay.NewBody(body, relay.OriginPeerFrame))
-	if err != nil || d.Kind(d.Root()) != relay.KindObject || docText(d, d.Root(), "resourceType") != "Parameters" {
-		return "", http.StatusBadRequest, "parse questionnaire-package parameters failed"
+	var limit *relay.LimitError
+	switch {
+	case errors.Is(err, relay.ErrDuplicateKey):
+		exchangeOf(ctx).refusing(RefusalIntegrity)
+		return "", errParseParameters.status, errParseParameters.msg
+	case errors.As(err, &limit):
+		exchangeOf(ctx).refusing(RefusalLimit)
+		return "", http.StatusBadRequest, "questionnaire-package request " + limit.Limit()
+	case err != nil || d.Kind(d.Root()) != relay.KindObject || docText(d, d.Root(), "resourceType") != "Parameters":
+		exchangeOf(ctx).refusing(RefusalAuthority)
+		return "", errParseParameters.status, errParseParameters.msg
 	}
 	p := &packagePatients{d: d, members: map[string]bool{}}
-	coverages, refused := p.parameters(d.Root())
-	if refused == nil && coverages == 0 {
+	coverages, stopped := p.parameters(d.Root())
+	if stopped != nil {
+		// The stop is the last defect in document order: nothing past it
+		// was read.
+		p.defect(RuleRequestShape, *stopped)
+	} else if coverages == 0 {
 		p.defect(RuleRequestShape, packagePatientsRefused{http.StatusBadRequest, "questionnaire-package request has no coverage"})
 	}
-	severalPatients := packagePatientsRefused{http.StatusForbidden, "questionnaire-package request covers more than one patient"}
 	subject := p.coverage
-	if subject == "" {
+	if subject == "" && stopped == nil {
 		subject = p.first
 	}
-	// A request that cannot be read or bound refuses at every level, as
-	// strict refuses it: with the first defect in document order, which is
-	// what the walk would have stopped at. It records no content finding.
-	switch {
-	case refused != nil && len(p.defects) > 0:
-		return "", p.defects[0].refused.status, p.defects[0].refused.msg
-	case refused != nil:
-		return "", refused.status, refused.msg
-	case subject == "" && len(p.defects) > 0:
-		// No reference names the request's patient: the leg's authority
-		// cannot be bound.
+	if subject == "" {
+		// Nothing names the request's patient, or the walk stopped before a
+		// coverage bound it: the leg's authority cannot be bound. The first
+		// defect says why; "names no patient" is last, for a request that
+		// has no other.
+		p.defect(RuleRequestShape, errNoPatient)
 		exchangeOf(ctx).refusing(RefusalAuthority)
 		return "", p.defects[0].refused.status, p.defects[0].refused.msg
-	case subject == "":
-		exchangeOf(ctx).refusing(RefusalAuthority)
-		return "", severalPatients.status, severalPatients.msg
 	}
 	if len(p.members) > 1 {
-		p.defect(RulePatientMixed, severalPatients)
+		p.defect(RulePatientMixed, packagePatientsRefused{http.StatusForbidden, "questionnaire-package request covers more than one patient"})
 	}
 	for _, def := range p.defects {
 		if g.guard(ctx, KindContent, def.rule, body) {
@@ -475,6 +529,14 @@ func fenceNextQuestionSubjectWith(ctx context.Context, requestSubject string, re
 		if repeatsAMember(ctx, responseFHIR) {
 			dup, _ := repeatedMember(responseFHIR)
 			return http.StatusBadGateway, "next-question response repeats " + dup + ": it can be read two ways, so it is not carried"
+		}
+		// So is a QuestionnaireResponse under more than one registered
+		// name: refused at every level, the payer's answer malformed.
+		if errors.Is(err, errNextQuestionAnswerTwoWays) {
+			x := exchangeOf(ctx)
+			x.refusing(RefusalIntegrity)
+			x.malformed()
+			return http.StatusBadGateway, msgNextQuestionAnswerTwoWays
 		}
 		if refuses(RuleAnswerShape) {
 			return http.StatusBadGateway, "next-question response is not a questionnaire-response"

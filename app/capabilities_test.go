@@ -217,8 +217,9 @@ func TestDeclareCapabilities_RetriesAFailure(t *testing.T) {
 	}
 }
 
-// A 409 is final, by its status: a resend cannot succeed. Any other refusal is
-// sent again.
+// A 409 ends the round, by its status: a resend under this round cannot
+// succeed, and the next renewal declares again (renewCapabilities). Any other
+// refusal is sent again.
 func TestDeclareCapabilities_AConflictIsFinal(t *testing.T) {
 	url, puts, _ := capabilitiesRegistrar(t, http.StatusConflict)
 	declareCapabilities(t.Context(), registrarTestClient(), url, capabilitiesIdentity(t), shnsdk.CapabilityDeclaration{Legs: []string{}}, time.Hour, &declarationCell{})
@@ -260,7 +261,8 @@ func TestDeclareCapabilities_AnOlderRegistrarIsAskedUntilItIsUpdated(t *testing.
 	}
 }
 
-// Whatever follows, the slowing is said once, an outage after it included.
+// Whatever follows, the slowing is said once in a round, an outage after it
+// included; each renewal's round starts its tries over.
 func TestDeclareCapabilities_SaysItSlowedOnce(t *testing.T) {
 	var logged bytes.Buffer
 	prev := log.Writer()

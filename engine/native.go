@@ -371,8 +371,8 @@ type upstreamReply struct {
 	declared string
 	// status is the HTTP status the system answered with.
 	status int
-	// headers are the headers the network carries of a 2xx answer, and
-	// notCarried the record of one it does not.
+	// headers are the headers the network carries of the answer, of any
+	// status, and notCarried the record of one it does not.
 	headers    map[string]string
 	notCarried []string
 	// locations are a 2xx answer's Location values as the system answered
@@ -494,11 +494,16 @@ func (n *nativeResponder) sendVia(ctx context.Context, client *http.Client, meth
 		req.Header.Set("Accept", acceptFor(ct))
 	}
 	n.applyBackendHeaders(req)
-	// The headers a leg's handler sets on this forward (forwardHeaders: the
-	// payer's attachment request names its requester), and the disclosure
+	// The headers a leg's handler sets on this forward (withForwardHeaders: a
+	// subscriber's If-Match and Prefer, and an edit its gateway disclosed), and the disclosure
 	// of each registered edit the network discloses on it (E-11).
 	for name, values := range forwardHeadersFrom(ctx) {
 		req.Header[name] = append([]string(nil), values...)
+	}
+	// The leg's authenticated sender, on a leg that states it
+	// (requesterstatement.go): set here alone, over anything else.
+	if st, ok := requesterStatementFrom(ctx); ok {
+		req.Header.Set(RequesterHeader, st.header())
 	}
 	setEditedHeader(req.Header, p)
 	if n.noBackendCorrelation {
@@ -756,12 +761,15 @@ func upstreamAnswer(resp *http.Response, rb []byte, label string) (upstreamReply
 		ct = "application/fhir+json"
 	}
 	reply := upstreamReply{body: relay.NewBody(rb, relay.OriginUpstreamResponse), raw: rb, contentType: ct, declared: resp.Header.Get("Content-Type"), status: resp.StatusCode}
+	// Any answer states its headers, a refusal or an error as a 2xx does: a
+	// payer's Retry-After on its 429 or 503 is its back-off, which a direct
+	// call would have read.
+	reply.headers, reply.notCarried = answerHeadersOf(resp)
 	if resp.StatusCode/100 != 2 {
 		// Whether it fits the sealed answer is decided exactly when it is
 		// sealed (buildResponseLeg), as a 2xx answer's is.
-		return reply, LegResult{Status: resp.StatusCode, Response: relay.Exact(reply.body, resp.Header.Get("Content-Type"))}, nil
+		return reply, LegResult{Status: resp.StatusCode, Response: relay.Exact(reply.body, resp.Header.Get("Content-Type")), AnswerHeaders: reply.headers}, nil
 	}
-	reply.headers, reply.notCarried = answerHeadersOf(resp)
 	reply.locations = slices.Clone(resp.Header.Values("Location"))
 	if resp.Request != nil && resp.Request.URL != nil {
 		u := *resp.Request.URL

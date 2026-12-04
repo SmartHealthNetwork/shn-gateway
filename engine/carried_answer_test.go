@@ -37,6 +37,129 @@ func carriedAnswerLegs() []carriedAnswerLeg {
 	}
 }
 
+// carriedAnswerLegsAt are carriedAnswerLegs at PAS line: at 2.0 the legs as
+// they have always run; at a later line each request is the one built at that
+// line (the Originator's builders) and the payer answers with that line's
+// messages (pendedAnswerAt, decidedInquiryAnswerAt).
+func carriedAnswerLegsAt(line string) []carriedAnswerLeg {
+	if line == "2.0" {
+		return carriedAnswerLegs()
+	}
+	pended := func(t *testing.T) []byte { return pendedAnswerAt(t, line) }
+	return []carriedAnswerLeg{
+		{"pas-claim", func(t *testing.T) string {
+			return string(originatorBuiltConformantBundleAtLine(t, line, "MBR-COVERED"))
+		}, pended, RoutePAS, "/Claim/$submit"},
+		{"pas-claim-update", func(t *testing.T) string {
+			return string(originatorBuiltConformantUpdateBundleAtLine(t, line, "convergence-pas-update-0001", "convergence-pas-submit-0001"))
+		}, pended, RoutePAS, "/Claim/$submit"},
+		{"pas-claim-inquire", func(t *testing.T) string { return string(originatorBuiltInquiryBundleAtLine(t, line, "MBR-COVERED")) },
+			func(t *testing.T) []byte {
+				return decidedInquiryAnswerAt(t, line, shnsdk.PASItemTraceSystem, "trace-1")
+			}, RoutePASInquire, "/Claim/$inquire"},
+	}
+}
+
+// atPASLineFor makes the harness's provider gateway and its payer a pair at
+// PAS line. At 2.0 it changes nothing: the pair is as the harness has always
+// built it (neither declares a set: the library default line; the payer reads
+// no request frame, so each request is sent bare). At a later line each
+// declares that line alone, and the payer reads request frames, so the leg it
+// receives names the line it was routed at (wantLegAtPASLine).
+func atPASLineFor(t *testing.T, line string) func(*Gateway) {
+	return func(g *Gateway) {
+		if line == "2.0" {
+			return
+		}
+		payer, ok := g.cfg.Reg.Lookup("payer")
+		if !ok {
+			t.Fatal("fixture: the payer is not in the registry")
+		}
+		payer.RequestFrames = []string{shnsdk.RequestFrameV1}
+		tok := "pa.pas@" + line
+		g.cfg.DeclaredContractVersions = []string{tok}
+		payer.ContractVersions = []string{tok}
+		g.cfg.Reg.Set("payer", payer)
+	}
+}
+
+// wantLegAtPASLine asserts the leg ran at PAS line, from what the run
+// produced, never from what it was asked: the sealed request the payer
+// received states that line's contract token in its frame, and the provider
+// gateway's record of the call, where it names a line (a carried PAS leg's
+// record names none), names that one and records nothing carried to another
+// line. A leg that fell back to another line fails here.
+//
+// At 2.0, the default line, the line is not asserted: the harness's pair at
+// 2.0 (atPASLineFor) sends each request bare, as it always has, so the
+// request names no line, and a carried PAS leg's record names none. Framing
+// the request to name it would change the 2.0 run. At 2.0 it asserts only that
+// the request was sent bare and that the record carries nothing across lines.
+func wantLegAtPASLine(t *testing.T, env *inProcessExchange, xr ExchangeRecord, line string) {
+	t.Helper()
+	if (xr.ContractLine != "" && xr.ContractLine != line) || len(xr.LineCarried) != 0 {
+		t.Fatalf("the provider gateway's record says the leg ran at PAS %q (carried %v), want %s", xr.ContractLine, xr.LineCarried, line)
+	}
+	sent := env.lastRequestPayload()
+	if line == "2.0" {
+		if shnsdk.IsFramed(sent) {
+			t.Fatal("at 2.0 the harness sends the request bare, and this one was framed")
+		}
+		return
+	}
+	if !shnsdk.IsFramed(sent) {
+		t.Fatal("the payer received a bare request: it names no line")
+	}
+	hdr, _, err := shnsdk.DecodeHTTPFrame(sent)
+	if err != nil {
+		t.Fatalf("decode the sealed request frame: %v", err)
+	}
+	if got := hdr.Headers[shnsdk.FrameHeaderContractVersion]; got != "pa.pas@"+line {
+		t.Fatalf("the sealed request states %q, want pa.pas@%s", got, line)
+	}
+}
+
+// wantResponseBundlesBeginWithClaimResponse asserts each PAS response Bundle
+// answer holds begins with a ClaimResponse: answer itself, or each Bundle a
+// Parameters answer returns (2.2.1's $inquire).
+func wantResponseBundlesBeginWithClaimResponse(t *testing.T, answer []byte) {
+	t.Helper()
+	type bundle struct {
+		ResourceType string `json:"resourceType"`
+		Entry        []struct {
+			Resource struct {
+				ResourceType string `json:"resourceType"`
+			} `json:"resource"`
+		} `json:"entry"`
+	}
+	var top struct {
+		bundle
+		Parameter []struct {
+			Resource *bundle `json:"resource"`
+		} `json:"parameter"`
+	}
+	if err := json.Unmarshal(answer, &top); err != nil {
+		t.Fatal(err)
+	}
+	bundles := []bundle{top.bundle}
+	if top.ResourceType == "Parameters" {
+		bundles = nil
+		for _, p := range top.Parameter {
+			if p.Resource != nil {
+				bundles = append(bundles, *p.Resource)
+			}
+		}
+	}
+	if len(bundles) == 0 {
+		t.Fatal("fixture: the answer holds no response Bundle")
+	}
+	for i, b := range bundles {
+		if b.ResourceType != "Bundle" || len(b.Entry) == 0 || b.Entry[0].Resource.ResourceType != "ClaimResponse" {
+			t.Fatalf("fixture: response Bundle %d does not begin with a ClaimResponse", i)
+		}
+	}
+}
+
 // carriedAnswerRun serves leg at level with validator judging the payer's answer,
 // and returns the EHR's answer, the payer answer's ingress findings and the
 // exchange record.
@@ -130,22 +253,27 @@ func TestPASIngress_CarriedAnswerIsValidatedAtTheLevel(t *testing.T) {
 	}
 }
 
-// A conformant answer is carried exactly at every level, and recorded at no level.
+// A conformant answer is carried exactly at every level, and recorded at no level,
+// at every PAS line, each response Bundle beginning with its ClaimResponse.
 func TestPASIngress_CarriedConformantAnswerIsCarriedAtEveryLevel(t *testing.T) {
 	t.Parallel()
-	for _, leg := range carriedAnswerLegs() {
-		for _, level := range allLevels {
-			t.Run(leg.leg+"/"+level.String(), func(t *testing.T) {
-				_, rec, findings, _, answer := carriedAnswerRun(t, leg, level, "", shnsdk.NewFakeValidator())
-				if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), relayedPASAnswer(t, answer)) {
-					t.Fatalf("answer %d %s, want the payer's answer relayed exactly", rec.Code, rec.Body)
-				}
-				for _, f := range findings {
-					if f.Decision != "relayed" || len(f.Issues) != 0 {
-						t.Fatalf("a conformant answer records no defect, got %+v", findings)
+	for _, line := range pasLines {
+		for _, leg := range carriedAnswerLegsAt(line) {
+			for _, level := range allLevels {
+				t.Run(leg.leg+"/"+line+"/"+level.String(), func(t *testing.T) {
+					env, rec, findings, xr, answer := carriedAnswerRun(t, leg, level, "", shnsdk.NewFakeValidator(), atPASLineFor(t, line))
+					wantLegAtPASLine(t, env, xr, line)
+					wantResponseBundlesBeginWithClaimResponse(t, answer)
+					if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), relayedPASAnswer(t, answer)) {
+						t.Fatalf("answer %d %s, want the payer's answer relayed exactly", rec.Code, rec.Body)
 					}
-				}
-			})
+					for _, f := range findings {
+						if f.Decision != "relayed" || len(f.Issues) != 0 {
+							t.Fatalf("a conformant answer records no defect, got %+v", findings)
+						}
+					}
+				})
+			}
 		}
 	}
 }

@@ -211,7 +211,15 @@ func rekeyRun(t *testing.T, leg carriedAnswerLeg, level ConformanceEnforcement, 
 // rekeyRunTaking is rekeyRun with the routed payer declaring legs.
 func rekeyRunTaking(t *testing.T, leg carriedAnswerLeg, level ConformanceEnforcement, base string, legs []string) (*httptest.ResponseRecorder, ExchangeRecord, []byte) {
 	t.Helper()
-	_, rec, _, xr, answer := carriedAnswerRun(t, leg, level, "", shnsdk.NewFakeValidator(), func(g *Gateway) {
+	_, rec, xr, answer := rekeyRunTuned(t, leg, level, base, legs)
+	return rec, xr, answer
+}
+
+// rekeyRunTuned is rekeyRunTaking with tune applied to the provider's gateway
+// after, and the exchange returned.
+func rekeyRunTuned(t *testing.T, leg carriedAnswerLeg, level ConformanceEnforcement, base string, legs []string, tune ...func(*Gateway)) (*inProcessExchange, *httptest.ResponseRecorder, ExchangeRecord, []byte) {
+	t.Helper()
+	env, rec, _, xr, answer := carriedAnswerRun(t, leg, level, "", shnsdk.NewFakeValidator(), append([]func(*Gateway){func(g *Gateway) {
 		g.cfg.IngressBaseURL = base
 		payer, ok := g.cfg.Reg.Lookup("payer")
 		if !ok {
@@ -219,51 +227,79 @@ func rekeyRunTaking(t *testing.T, leg carriedAnswerLeg, level ConformanceEnforce
 		}
 		payer.Legs = legs
 		g.cfg.Reg.Set("payer", payer)
-	})
-	return rec, xr, answer
+	}}, tune...)...)
+	return env, rec, xr, answer
+}
+
+// pendRekeyLegsAt are the carried PAS legs whose payer answer carries a
+// pended PAS Task's payer-url at PAS line. At 2.0 they are every carried leg,
+// each answer given the Task pendRekeyTask writes (the inquiry's too). At a
+// later line they are $submit and the update, each answered with that line's
+// pended answer (pendedAnswerAt), whose Tasks carry the payer's own payer-url:
+// PAS 2.2.1 says an inquiry answer omits requests for more information, and no
+// inquiry answer at 2.1 or 2.2 here carries a Task, so none is written into
+// one.
+func pendRekeyLegsAt(line string) []carriedAnswerLeg {
+	if line != "2.0" {
+		return carriedAnswerLegsAt(line)[:2]
+	}
+	pend := func(t *testing.T) []byte {
+		return withEntry(t, levelPASPayerAnswer, pendRekeyTask(`"valueUrl":"https://payer.example/fhir"`))
+	}
+	legs := carriedAnswerLegs()
+	for i := range legs {
+		legs[i].answer = pend
+		if legs[i].leg == "pas-claim-inquire" {
+			legs[i].answer = func(t *testing.T) []byte {
+				return withEntry(t, levelInquiryPayerAnswer(t), pendRekeyTask(`"valueUrl":"https://payer.example/fhir"`))
+			}
+		}
+	}
+	return legs
 }
 
 // The provider's gateway re-keys a pended PAS answer's payer-url to its own
 // return path for the payer the leg was routed to, on every carried PAS leg
 // and at every conformance level, by default: one value changes, the
 // forward names the edit in X-SHN-Edited, and the exchange records E-10.
+//
+// It runs at every PAS line (pendRekeyLegsAt). At 2.1 and 2.2 the pended
+// answer asks for an operative note and a questionnaire, one PAS Task each,
+// and both Tasks' payer-urls are re-keyed.
 func TestPASIngress_PendPayerURLIsRekeyed(t *testing.T) {
 	t.Parallel()
 	want, err := cdexroute.ReturnBase(pendRekeyBase, "payer")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pend := func(t *testing.T) []byte {
-		return withEntry(t, levelPASPayerAnswer, pendRekeyTask(`"valueUrl":"https://payer.example/fhir"`))
-	}
-	for _, leg := range carriedAnswerLegs() {
-		leg.answer = pend
-		if leg.leg == "pas-claim-inquire" {
-			leg.answer = func(t *testing.T) []byte {
-				return withEntry(t, levelInquiryPayerAnswer(t), pendRekeyTask(`"valueUrl":"https://payer.example/fhir"`))
+	for _, line := range pasLines {
+		for _, leg := range pendRekeyLegsAt(line) {
+			for _, level := range allLevels {
+				t.Run(leg.leg+"/"+line+"/"+level.String(), func(t *testing.T) {
+					env, rec, xr, answer := rekeyRunTuned(t, leg, level, pendRekeyBase, []string{legCDexSubmit}, atPASLineFor(t, line))
+					wantLegAtPASLine(t, env, xr, line)
+					if line != "2.0" {
+						wantAdditionalInformationRequest(t, answer, line)
+					}
+					if rec.Code != http.StatusOK {
+						t.Fatalf("answer %d %s", rec.Code, rec.Body)
+					}
+					if !onlyPayerURLsRekeyed(t, answer, rec.Body.Bytes(), want) {
+						t.Fatalf("want every payer-url re-keyed to %s and nothing else changed, got %s", want, rec.Body)
+					}
+					want := "pas-pend-return-rekey"
+					if leg.leg == "pas-claim-inquire" {
+						// The inquiry answer is a signed Bundle.
+						want += `; signed="Bundle.signature"`
+					}
+					if h := rec.Header().Values(EditedHeader); !slices.Equal(h, []string{want}) {
+						t.Fatalf("%s = %q, want %q", EditedHeader, h, want)
+					}
+					if !slices.Equal(xr.AnswerEdits, []string{"E-10"}) || xr.AnswerOwnership != "edited" || len(xr.EditsNotMade) != 0 {
+						t.Fatalf("record: answer edits %v ownership %q not made %v", xr.AnswerEdits, xr.AnswerOwnership, xr.EditsNotMade)
+					}
+				})
 			}
-		}
-		for _, level := range allLevels {
-			t.Run(leg.leg+"/"+level.String(), func(t *testing.T) {
-				rec, xr, answer := rekeyRun(t, leg, level, pendRekeyBase)
-				if rec.Code != http.StatusOK {
-					t.Fatalf("answer %d %s", rec.Code, rec.Body)
-				}
-				if !onlyPayerURLsRekeyed(t, answer, rec.Body.Bytes(), want) {
-					t.Fatalf("want every payer-url re-keyed to %s and nothing else changed, got %s", want, rec.Body)
-				}
-				want := "pas-pend-return-rekey"
-				if leg.leg == "pas-claim-inquire" {
-					// The inquiry answer is a signed Bundle.
-					want += `; signed="Bundle.signature"`
-				}
-				if h := rec.Header().Values(EditedHeader); !slices.Equal(h, []string{want}) {
-					t.Fatalf("%s = %q, want %q", EditedHeader, h, want)
-				}
-				if !slices.Equal(xr.AnswerEdits, []string{"E-10"}) || xr.AnswerOwnership != "edited" || len(xr.EditsNotMade) != 0 {
-					t.Fatalf("record: answer edits %v ownership %q not made %v", xr.AnswerEdits, xr.AnswerOwnership, xr.EditsNotMade)
-				}
-			})
 		}
 	}
 }

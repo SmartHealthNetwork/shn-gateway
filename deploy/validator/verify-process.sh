@@ -24,7 +24,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 "${DIR}/test_verify_state.py"
 ARCH="$(docker image inspect -f '{{.Architecture}}' "${IMAGE}")"
 (cd "${DIR}" && GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -o "${TMP}/child" ./testdata/process-child)
 chmod 755 "${TMP}" "${TMP}/child"
-JAVA=(java --class-path /app/main.war '-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes' org.springframework.boot.loader.PropertiesLauncher)
+JAVA=(java --class-path /app/main.war '-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes' org.springframework.boot.loader.launch.PropertiesLauncher)
 C="${PREFIX}-resolve"
 docker create --name "${C}" --network none -v "${TMP}/child:/process-child:ro" --entrypoint /process-child "${IMAGE}" resolve-java >/dev/null
 OWNED+=("${C}")
@@ -77,7 +77,7 @@ assert_cold() {
 import json,sys
 s=json.load(open(sys.argv[1]))
 assert s['parent']==1 and s['pid']>1 and s['uid']==65532
-assert s['args']==['--class-path','/app/main.war','-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes','org.springframework.boot.loader.PropertiesLauncher','argument with spaces','$literal;unchanged','--server.address=127.0.0.1','--server.port=18080'] and s['cwd']=='/app'
+assert s['args']==['--class-path','/app/main.war','-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes','org.springframework.boot.loader.launch.PropertiesLauncher','argument with spaces','$literal;unchanged','--server.address=127.0.0.1','--server.port=18080'] and s['cwd']=='/app'
 assert 'PROCESS_LITERAL=value with spaces;$literal' in s['env']
 assert s['initial']['state']=='waiting-for-metadata' and not s['initial']['warm']
 assert not s['posts']

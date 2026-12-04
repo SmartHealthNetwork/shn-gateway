@@ -35,7 +35,7 @@ import (
 // which records it, and its refusal is carried as on every leg. The
 // provider's answer is delivered as it came: a 2xx with its status, media
 // type, ETag, Last-Modified and Retry-After; any other with its status,
-// media type and body. Once a 2xx answer naming a patient is
+// media type, body and those three headers. Once a 2xx answer naming a patient is
 // delivered, this gateway binds the Task's patient through its own records
 // and reports that binding to the Hub (requesterbinding.go), after the
 // answer and without changing it.

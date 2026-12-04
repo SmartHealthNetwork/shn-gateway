@@ -54,12 +54,14 @@ func providerScopeGateway(t *testing.T, pub []byte, scopes []string, opts ...fun
 var routeScopeJTI int
 
 // providerDirectBearer is providerScopeClient's own signed bearer (the direct
-// form br-provider sends), stating scope when it is not empty.
-func providerDirectBearer(t *testing.T, priv *ecdsa.PrivateKey, scope string) string {
+// form br-provider sends) for one call to path, stating scope when it is not
+// empty: its aud is the URL called, base plus path without the query.
+func providerDirectBearer(t *testing.T, priv *ecdsa.PrivateKey, scope, path string) string {
 	t.Helper()
 	now := ingressFixedClock()()
 	routeScopeJTI++
-	claims := jwt.MapClaims{"iss": providerScopeClient, "aud": testIngressBaseURL, "jti": fmt.Sprintf("rs-%d", routeScopeJTI),
+	path, _, _ = strings.Cut(path, "?")
+	claims := jwt.MapClaims{"iss": providerScopeClient, "aud": testIngressBaseURL + path, "jti": fmt.Sprintf("rs-%d", routeScopeJTI),
 		"iat": now.Unix(), "exp": now.Add(time.Minute).Unix()}
 	if scope != "" {
 		claims["scope"] = scope
@@ -160,7 +162,7 @@ func TestPARouteScope_RefusedWithoutItsScopeAtEveryLevel(t *testing.T) {
 						c.ConformanceEnforcement = level
 						c.ExchangeObserved = got.observe
 					})
-					wantScopeRefused(t, providerCall(g, route.method, route.path, providerDirectBearer(t, priv, "")), &got, route)
+					wantScopeRefused(t, providerCall(g, route.method, route.path, providerDirectBearer(t, priv, "", route.path)), &got, route)
 				})
 			}
 		}
@@ -177,11 +179,11 @@ func TestPARouteScope_TheUmbrellaAndEachRoutesOwnScopeAdmit(t *testing.T) {
 	umbrella := providerScopeGateway(t, pub, []string{ProviderUmbrellaScope})
 	for _, route := range paRouteRequests {
 		t.Run("umbrella/"+route.name, func(t *testing.T) {
-			wantScopeAdmitted(t, providerCall(umbrella, route.method, route.path, providerDirectBearer(t, priv, "")))
+			wantScopeAdmitted(t, providerCall(umbrella, route.method, route.path, providerDirectBearer(t, priv, "", route.path)))
 		})
 		t.Run("own/"+route.name, func(t *testing.T) {
 			g := providerScopeGateway(t, pub, []string{route.own})
-			wantScopeAdmitted(t, providerCall(g, route.method, route.path, providerDirectBearer(t, priv, "")))
+			wantScopeAdmitted(t, providerCall(g, route.method, route.path, providerDirectBearer(t, priv, "", route.path)))
 		})
 	}
 }
@@ -208,7 +210,7 @@ func TestPARouteScope_Wildcards(t *testing.T) {
 			t.Run(row.wildcard+"/"+route.name, func(t *testing.T) {
 				var got exchangeRecords
 				g.cfg.ExchangeObserved = got.observe
-				rec := providerCall(g, route.method, route.path, providerDirectBearer(t, priv, ""))
+				rec := providerCall(g, route.method, route.path, providerDirectBearer(t, priv, "", route.path))
 				if slices.Contains(row.admitted, route.name) {
 					wantScopeAdmitted(t, rec)
 					return
@@ -231,7 +233,7 @@ func TestPARouteScope_DTRsOwnScopes(t *testing.T) {
 			continue
 		}
 		t.Run(route.name, func(t *testing.T) {
-			wantScopeAdmitted(t, providerCall(g, route.method, route.path, providerDirectBearer(t, priv, "")))
+			wantScopeAdmitted(t, providerCall(g, route.method, route.path, providerDirectBearer(t, priv, "", route.path)))
 		})
 	}
 	t.Run("the IG's own scopes start", func(t *testing.T) {
@@ -258,19 +260,19 @@ func TestPARouteScope_ABearerNamingNoScopeIsGrantedTheRegistration(t *testing.T)
 	g := providerScopeGateway(t, pub, []string{"system/Claim.c", "system/Claim.r"})
 	submit, inquire := paRouteRequests[5], paRouteRequests[7]
 	t.Run("a direct bearer naming none", func(t *testing.T) {
-		wantScopeAdmitted(t, providerCall(g, submit.method, submit.path, providerDirectBearer(t, priv, "")))
-		wantScopeAdmitted(t, providerCall(g, inquire.method, inquire.path, providerDirectBearer(t, priv, "")))
+		wantScopeAdmitted(t, providerCall(g, submit.method, submit.path, providerDirectBearer(t, priv, "", submit.path)))
+		wantScopeAdmitted(t, providerCall(g, inquire.method, inquire.path, providerDirectBearer(t, priv, "", inquire.path)))
 	})
 	t.Run("a direct bearer naming a narrower set", func(t *testing.T) {
-		wantScopeAdmitted(t, providerCall(g, submit.method, submit.path, providerDirectBearer(t, priv, "system/Claim.c")))
+		wantScopeAdmitted(t, providerCall(g, submit.method, submit.path, providerDirectBearer(t, priv, "system/Claim.c", submit.path)))
 		var got exchangeRecords
 		g.cfg.ExchangeObserved = got.observe
-		wantScopeRefused(t, providerCall(g, inquire.method, inquire.path, providerDirectBearer(t, priv, "system/Claim.c")), &got, inquire)
+		wantScopeRefused(t, providerCall(g, inquire.method, inquire.path, providerDirectBearer(t, priv, "system/Claim.c", inquire.path)), &got, inquire)
 	})
 	t.Run("a direct bearer naming a scope it is not registered for", func(t *testing.T) {
 		var got exchangeRecords
 		g.cfg.ExchangeObserved = got.observe
-		wantScopeRefused(t, providerCall(g, submit.method, submit.path, providerDirectBearer(t, priv, ProviderUmbrellaScope)), &got, submit)
+		wantScopeRefused(t, providerCall(g, submit.method, submit.path, providerDirectBearer(t, priv, ProviderUmbrellaScope, submit.path)), &got, submit)
 	})
 	t.Run("an issued bearer from a request naming none", func(t *testing.T) {
 		now := ingressFixedClock()()
@@ -300,7 +302,7 @@ func TestPARouteScope_ABearerNamingNoScopeIsGrantedTheRegistration(t *testing.T)
 	t.Run("a direct bearer whose scope claim is not a string", func(t *testing.T) {
 		now := ingressFixedClock()()
 		routeScopeJTI++
-		bearer := mintAssertion(t, priv, jwt.SigningMethodES384, jwt.MapClaims{"iss": providerScopeClient, "aud": testIngressBaseURL,
+		bearer := mintAssertion(t, priv, jwt.SigningMethodES384, jwt.MapClaims{"iss": providerScopeClient, "aud": testIngressBaseURL + submit.path,
 			"jti": fmt.Sprintf("rs-%d", routeScopeJTI), "iat": now.Unix(), "exp": now.Add(time.Minute).Unix(),
 			"scope": []string{"system/Claim.c"}})
 		var got exchangeRecords
@@ -378,12 +380,12 @@ func TestPARouteScope_EveryMountedRouteTakesAScope(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s is in no workstream's scope table", mr.pattern)
 			}
-			rec := providerCall(none, method, fill.Replace(pattern), providerDirectBearer(t, priv, ""))
+			rec := providerCall(none, method, fill.Replace(pattern), providerDirectBearer(t, priv, "", fill.Replace(pattern)))
 			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), string(scope.reason)) {
 				t.Fatalf("no route's scope: %d %s, want 403 %q", rec.Code, rec.Body, scope.reason)
 			}
 			own := providerScopeGateway(t, pub, strings.Split(scope.challenge(), " "), all)
-			wantScopeAdmitted(t, providerCall(own, method, fill.Replace(pattern), providerDirectBearer(t, priv, "")))
+			wantScopeAdmitted(t, providerCall(own, method, fill.Replace(pattern), providerDirectBearer(t, priv, "", fill.Replace(pattern))))
 		})
 	}
 	for pattern := range tables {
@@ -423,13 +425,13 @@ func TestPARouteScope_AListingTakesAnyScopeOfTheRoutesUnderItsBases(t *testing.T
 		for _, scope := range row.admitted {
 			t.Run(row.path+"/admitted/"+scope, func(t *testing.T) {
 				g := providerScopeGateway(t, pub, []string{scope})
-				wantScopeAdmitted(t, providerCall(g, http.MethodGet, row.path, providerDirectBearer(t, priv, "")))
+				wantScopeAdmitted(t, providerCall(g, http.MethodGet, row.path, providerDirectBearer(t, priv, "", row.path)))
 			})
 		}
 		for _, scope := range row.refused {
 			t.Run(row.path+"/refused/"+scope, func(t *testing.T) {
 				g := providerScopeGateway(t, pub, []string{scope})
-				if rec := providerCall(g, http.MethodGet, row.path, providerDirectBearer(t, priv, "")); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), row.names) {
+				if rec := providerCall(g, http.MethodGet, row.path, providerDirectBearer(t, priv, "", row.path)); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), row.names) {
 					t.Fatalf("%d %s, want 403 naming %q", rec.Code, rec.Body, row.names)
 				}
 			})
@@ -453,13 +455,13 @@ func TestPARouteScope_AListingTakesAnyScopeOfTheRoutesUnderItsBases(t *testing.T
 	} {
 		t.Run("/pas/payers/admitted/"+row.scope, func(t *testing.T) {
 			g := providerScopeGateway(t, pub, []string{row.scope}, takesPASNotifications(t))
-			wantScopeAdmitted(t, providerCall(g, http.MethodGet, "/pas/payers", providerDirectBearer(t, priv, "")))
-			wantScopeAdmitted(t, providerCall(g, row.method, row.path, providerDirectBearer(t, priv, "")))
+			wantScopeAdmitted(t, providerCall(g, http.MethodGet, "/pas/payers", providerDirectBearer(t, priv, "", "/pas/payers")))
+			wantScopeAdmitted(t, providerCall(g, row.method, row.path, providerDirectBearer(t, priv, "", row.path)))
 		})
 	}
 	t.Run("/pas/payers/refused/a Subscription scope, without the setting", func(t *testing.T) {
 		g := providerScopeGateway(t, pub, []string{"system/Subscription.*"})
-		if rec := providerCall(g, http.MethodGet, "/pas/payers", providerDirectBearer(t, priv, "")); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "lists the payers' PAS bases") {
+		if rec := providerCall(g, http.MethodGet, "/pas/payers", providerDirectBearer(t, priv, "", "/pas/payers")); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "lists the payers' PAS bases") {
 			t.Fatalf("%d %s, want 403 naming the listing", rec.Code, rec.Body)
 		}
 	})
@@ -502,7 +504,7 @@ func TestPARouteScope_ThePlainBasesSubscriptionRoutesTakeASubscriptionScope(t *t
 				c.ConformanceEnforcement = level
 				c.ExchangeObserved = got.observe
 			})
-			rec := providerCall(g, http.MethodPost, "/Subscription", providerDirectBearer(t, priv, ""))
+			rec := providerCall(g, http.MethodPost, "/Subscription", providerDirectBearer(t, priv, "", "/Subscription"))
 			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), string(reasonScopeSubscriptionCreate)) {
 				t.Fatalf("answer %d %s, want 403 %q", rec.Code, rec.Body, reasonScopeSubscriptionCreate)
 			}
@@ -522,7 +524,7 @@ func TestPARouteScope_ThePlainBasesSubscriptionRoutesTakeASubscriptionScope(t *t
 	} {
 		t.Run("a wildcard/"+row.wildcard, func(t *testing.T) {
 			g := providerScopeGateway(t, pub, []string{row.wildcard})
-			if rec := providerCall(g, row.method, row.path, providerDirectBearer(t, priv, "")); rec.Code != row.status {
+			if rec := providerCall(g, row.method, row.path, providerDirectBearer(t, priv, "", row.path)); rec.Code != row.status {
 				t.Fatalf("answer %d %s, want the plain base's %d", rec.Code, rec.Body, row.status)
 			}
 		})
@@ -545,7 +547,7 @@ func TestPARouteScope_ThePlainBasesSubscriptionRoutesTakeASubscriptionScope(t *t
 	t.Run("a Subscription scope", func(t *testing.T) {
 		var got exchangeRecords
 		g := providerScopeGateway(t, pub, []string{"system/Subscription.*"}, func(c *Config) { c.ExchangeObserved = got.observe })
-		if rec := providerCall(g, http.MethodPost, "/Subscription", providerDirectBearer(t, priv, "")); rec.Code != http.StatusUnprocessableEntity {
+		if rec := providerCall(g, http.MethodPost, "/Subscription", providerDirectBearer(t, priv, "", "/Subscription")); rec.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("answer %d %s, want the plain base's 422", rec.Code, rec.Body)
 		}
 		wantRefusal(t, got.only(t), http.StatusUnprocessableEntity, RefusedByProviderGateway, RefusalRouting)

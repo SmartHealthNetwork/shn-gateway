@@ -166,6 +166,18 @@ bearer. On `$submit` and `$questionnaire-package`, this is a FHIR
 `OperationOutcome` with media type `application/fhir+json`; CDS Hooks routes retain
 the JSON `{"error":"ingress key store unavailable"}` envelope.
 
+From v1.18.0 a client's direct bearer (its own signed JWT presented as the bearer) is
+single-use: the ingress records its `jti` in the same one-time-use records, so it
+consults them on every call. When they cannot be read or written, the route answers
+`503` with diagnostic `ingress one-time-use record unavailable` and `Cache-Control:
+no-store`, in the same envelopes, rather than `401`. As on the token endpoint, the
+record's write may have committed with only its acknowledgment lost, so the client's
+retry carries a **fresh** JWT; re-sending the same one may be refused `401` as
+replayed. An issued bearer does not consult the records and keeps verifying through
+the outage. Without `SHN_STORE_DATABASE_URL` each replica keeps its own records, so a
+direct bearer replayed at another replica is not caught; run more than one replica
+only with the shared store.
+
 The one-time-use records are consulted on one more path, which **refuses, fail-closed,**
 for the duration of a database outage: every Hub-authenticated delivery at
 `/substrate/inbound` checks its record before the request is served. Such a leg is
@@ -372,8 +384,7 @@ gateway's container a stop timeout of 45 s:
 - Kubernetes: `terminationGracePeriodSeconds: 45` on the pod;
 - Amazon ECS: `"stopTimeout": 45` on the gateway's container.
 
-The defaults are shorter: 10 s for Docker and Compose, 30 s for Kubernetes and ECS. A
-gateway SHN hosts for you gets 45 s.
+The defaults are shorter: 10 s for Docker and Compose, 30 s for Kubernetes and ECS.
 
 A gateway killed before its stop ends loses what the remaining steps would have done:
 the findings of conformance checks still queued, the metrics the final export would

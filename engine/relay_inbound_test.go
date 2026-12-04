@@ -9,6 +9,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -533,4 +534,66 @@ func TestPASNativeSuccessFramedForCapableRequester(t *testing.T) {
 func frameForTest(g *Gateway, requester, contractToken string) []byte {
 	out, _, _, _, _ := g.frameAnswer(requester, builtAnswer, "application/fhir+json", contractToken, []byte(`{}`))
 	return out
+}
+
+// A payer's gateway frames its system's own error answer with the headers it
+// gave, as it frames a 2xx: a 429's or a 503's Retry-After, and a 4xx's ETag
+// and Last-Modified. A refusal this gateway writes states none of the
+// payer's, whatever its result names. A value the frame cannot carry is left
+// out, and the answer goes through with the rest.
+func TestRespondLegError_FramesTheParticipantsErrorHeaders(t *testing.T) {
+	outcome := []byte(`{"resourceType":"OperationOutcome","issue":[{"severity":"error","code":"throttled"}]}`)
+	refusal, err := relay.Authored(relay.BuilderGatewayRefusal, outcome, "application/fhir+json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := map[string]string{shnsdk.FrameHeaderRetryAfter: "120"}
+	for _, row := range []struct {
+		name string
+		r    LegResult
+		want map[string]string // the frame's headers besides Content-Type; nil is none
+	}{
+		{"the payer's 429", LegResult{Status: http.StatusTooManyRequests, Response: relayedResponse(outcome), AnswerHeaders: retry}, retry},
+		{"the payer's 503, a date", LegResult{Status: http.StatusServiceUnavailable, Response: relayedResponse(outcome),
+			AnswerHeaders: map[string]string{shnsdk.FrameHeaderRetryAfter: "Sat, 31 Oct 2026 21:00:00 GMT"}},
+			map[string]string{shnsdk.FrameHeaderRetryAfter: "Sat, 31 Oct 2026 21:00:00 GMT"}},
+		{"the payer's 412", LegResult{Status: http.StatusPreconditionFailed, Response: relayedResponse(outcome),
+			AnswerHeaders: map[string]string{shnsdk.FrameHeaderETag: `"v2"`, shnsdk.FrameHeaderLastModified: "Sat, 31 Oct 2026 21:00:00 GMT"}},
+			map[string]string{shnsdk.FrameHeaderETag: `"v2"`, shnsdk.FrameHeaderLastModified: "Sat, 31 Oct 2026 21:00:00 GMT"}},
+		{"the payer's 503, a value no frame carries", LegResult{Status: http.StatusServiceUnavailable, Response: relayedResponse(outcome),
+			AnswerHeaders: map[string]string{shnsdk.FrameHeaderETag: "a\x01b", shnsdk.FrameHeaderRetryAfter: "120"}}, retry},
+		{"the payer's 503, a value over the frame's header limit", LegResult{Status: http.StatusServiceUnavailable, Response: relayedResponse(outcome),
+			AnswerHeaders: map[string]string{shnsdk.FrameHeaderETag: strings.Repeat("a", 70<<10), shnsdk.FrameHeaderRetryAfter: "120"}}, retry},
+		{"the payer's 500, none given", LegResult{Status: http.StatusInternalServerError, Response: relayedResponse(outcome)}, nil},
+		{"this gateway's refusal", LegResult{Status: http.StatusServiceUnavailable, Message: "not now", AnswerHeaders: retry}, nil},
+		{"this gateway's refusal with a body", LegResult{Status: http.StatusServiceUnavailable, Response: refusal, AnswerHeaders: retry}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			g, requester := newInboundTestGateway(t, true)
+			rec := httptest.NewRecorder()
+			g.respondLegError(rec, newSignedInboundRequest(t, g, requester.ID), "payer-coverage", "pas-response", "pas-claim",
+				"corr-1", row.r, "pci-1", requester.ID, "", "")
+			hdr, got, err := shnsdk.DecodeHTTPFrame(openResponseLeg(t, requester, rec.Body.Bytes()))
+			if err != nil {
+				t.Fatalf("decode frame: %v", err)
+			}
+			if hdr.Status != row.r.Status {
+				t.Fatalf("framed %d, want %d", hdr.Status, row.r.Status)
+			}
+			if row.r.Response.Ownership() == relay.OwnershipRelayed && !bytes.Equal(got, outcome) {
+				t.Fatalf("framed %q, want the payer's answer exactly", got)
+			}
+			stated := maps.Clone(hdr.Headers)
+			delete(stated, "Content-Type")
+			if len(stated) == 0 {
+				stated = nil
+			}
+			if !maps.Equal(stated, row.want) {
+				t.Fatalf("framed headers %v, want %v", stated, row.want)
+			}
+			if _, stamped := hdr.Headers[shnsdk.FrameHeaderContractVersion]; stamped {
+				t.Fatalf("an error answer is stamped: %v", hdr.Headers)
+			}
+		})
+	}
 }

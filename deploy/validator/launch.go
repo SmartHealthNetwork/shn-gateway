@@ -11,7 +11,7 @@ import (
 const privateAddress = "127.0.0.1:18080"
 const privateBase = "http://" + privateAddress + "/fhir"
 
-var javaPrefix = []string{"java", "--class-path", "/app/main.war", "-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes", "org.springframework.boot.loader.PropertiesLauncher"}
+var javaPrefix = []string{"java", "--class-path", "/app/main.war", "-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes", "org.springframework.boot.loader.launch.PropertiesLauncher"}
 
 // launchArgs owns only the image's endpoint and literal launch shape. It neither
 // expands arguments nor rewrites inherited JVM options. Spring command-line

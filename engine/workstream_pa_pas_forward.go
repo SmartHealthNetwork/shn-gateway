@@ -54,6 +54,11 @@ func (n *nativeResponder) handlePASClaimUpdateNative(ctx context.Context, corrID
 	f, status, _ := readConformantPASUpdateFacts(requestFHIR, func(rule string) bool {
 		return n.module().Decide(KindContent, rule, VerdictInvalid) == Refuse
 	})
+	// The inbound bind refused what this read would: what it holds or could
+	// not read here is the same fault.
+	if status == 0 && (f.unreadBeforeOperative || f.held != nil) {
+		status = http.StatusBadRequest
+	}
 	if status != 0 {
 		return LegResult{}, fmt.Errorf("engine: nativePAS parse conformant update bundle: status %d", status) // our fault → 500
 	}
@@ -302,9 +307,12 @@ func pendOutcomeOf(outcome string) string {
 func (n *nativeResponder) handlePASClaimNative(ctx context.Context, corrID, subjectPCI string, in relay.Body, requestFHIR []byte) (LegResult, error) {
 	// The inbound bind judged the bundle's content and recorded any defect; this
 	// read only refuses what strict refuses.
-	_, status, msg := readConformantPASSubjects(requestFHIR, false, func(rule string) bool {
+	s, status, msg := readConformantPASSubjects(requestFHIR, false, func(rule string) bool {
 		return n.module().Decide(KindContent, rule, VerdictInvalid) == Refuse
 	})
+	if status == 0 && s.held != nil {
+		status, msg = s.held.status, s.held.msg
+	}
 	if status != 0 {
 		return LegResult{Status: status, Message: msg}, nil
 	}

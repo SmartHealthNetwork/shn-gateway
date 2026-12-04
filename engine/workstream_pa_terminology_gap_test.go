@@ -62,6 +62,14 @@ func TestPASIngress_CarriedAnswerTerminologyGapIsNeverRefused(t *testing.T) {
 	// from a system it does not hold: the lane decided the miss.
 	decidedBindingMiss := []shnsdk.Issue{unheldSystem, {Severity: "error", Code: "processing", MessageID: "Terminology_TX_NoValid_1_CC", Expression: []string{reason},
 		Diagnostics: "None of the codings provided are in the value set 'Adjudication Reason' (http://hl7.org/fhir/ValueSet/adjudication-reason|4.0.1), and a coding from this value set is required) (codes = " + otherSystem + "#x)"}}
+	// HAPI 9.0 reports the same gap as one issue under its own id, in the
+	// words 8.12 passed through: the 9.0 lanes' issue, verbatim.
+	gap90 := []shnsdk.Issue{{Severity: "error", Code: "processing", MessageID: "UNKNOWN_CODESYSTEM", Expression: []string{reason},
+		Diagnostics: "CodeSystem is unknown and can't be validated: " + x12ReviewReason + " for '" + x12ReviewReason + "#0U'"}}
+	// The validator core's own message under that id, which both versions
+	// give it, says nothing of a code system the lane could not check.
+	coreUnknown := shnsdk.Issue{Severity: "error", Code: "processing", MessageID: "UNKNOWN_CODESYSTEM", Expression: []string{reason},
+		Diagnostics: "A definition for CodeSystem '" + x12ReviewReason + "' could not be found, so the code cannot be validated"}
 	type row struct {
 		name      string
 		issues    []shnsdk.Issue
@@ -78,6 +86,11 @@ func TestPASIngress_CarriedAnswerTerminologyGapIsNeverRefused(t *testing.T) {
 		{"a code the lane checked and did not find", checkedMiss, []ConformanceEnforcement{EnforcementStrict}, nil},
 		{"gap beside a deeper defect", append(slices.Clone(gap), invariant("Bundle.entry[0].resource/*ClaimResponse/cr*/.preAuthPeriod")), []ConformanceEnforcement{EnforcementStrict}, nil},
 		{"gap beside a slice mismatch a decided defect caused", append(slices.Clone(gap), decidedSlice...), []ConformanceEnforcement{EnforcementStrict}, nil},
+		{"HAPI 9.0's gap only", gap90, nil, []string{"https://codesystem.x12.org/external/886"}},
+		{"HAPI 9.0's gap beside a structural fault", append(slices.Clone(gap90), structural), []ConformanceEnforcement{EnforcementStructural, EnforcementStrict}, nil},
+		{"HAPI 9.0's gap beside a slice mismatch it did not cause", append(slices.Clone(gap90), otherSlice), []ConformanceEnforcement{EnforcementStructural, EnforcementStrict}, nil},
+		{"HAPI 9.0's gap beside a deeper defect", append(slices.Clone(gap90), invariant("Bundle.entry[0].resource/*ClaimResponse/cr*/.preAuthPeriod")), []ConformanceEnforcement{EnforcementStrict}, nil},
+		{"the validator core's own UNKNOWN_CODESYSTEM message is no gap", []shnsdk.Issue{coreUnknown}, []ConformanceEnforcement{EnforcementStructural, EnforcementStrict}, nil},
 	}
 	for _, leg := range carriedAnswerLegs() {
 		for _, r := range rows {

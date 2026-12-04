@@ -53,8 +53,17 @@ func TestCheckShape(t *testing.T) {
 		"rule 1: the canonical with |version": edit(t, baseSubscription, `"criteria": "http://example.org/SubscriptionTopic/test"`, `"criteria": "http://example.org/SubscriptionTopic/test|1.0.0"`),
 		"rule 1: the profile with |version":   edit(t, baseSubscription, backportProfile, `"http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-subscription|1.1.0"`),
 		"rule 2: id-only":                     edit(t, baseSubscription, content, `"valueCode": "id-only"`),
-		"rule 4: the topic's own extension":   edit(t, baseSubscription, heartbeat, heartbeat+`, {"url": "`+testTopicExt+`", "valueString": "x"}`),
-		"rule 4: the topic's own, top level":  edit(t, baseSubscription, `"id": "sub-1",`, `"id": "sub-1", "extension": [{"url": "`+testTopicExt+`", "valueString": "x"}],`),
+		// Rule 1 does not read meta.profile: a topic's own Subscription
+		// profile alone (PAS 2.1.0's derives from R4's Subscription, and its
+		// example names it alone), any other, or none is carried as sent.
+		"rule 1: a topic's own profile alone": edit(t, baseSubscription, backportProfile, `"http://hl7.org/fhir/us/davinci-pas/StructureDefinition/profile-subscription"`),
+		"rule 1: no meta":                     edit(t, baseSubscription, "  \"meta\": {\n    \"profile\": [\"http://example.org/StructureDefinition/test-subscription\", "+backportProfile+"]\n  },\n", ""),
+		"rule 1: a profile that is a prefix":  edit(t, baseSubscription, backportProfile, `"http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-subscriptionX"`),
+		// Rule 2: PAS 2.1.0 makes channel.payload optional; its content is
+		// still stated, on _payload.
+		"rule 2: no payload value, its content stated": edit(t, baseSubscription, `"payload": "application/fhir+json",`, ``),
+		"rule 4: the topic's own extension":            edit(t, baseSubscription, heartbeat, heartbeat+`, {"url": "`+testTopicExt+`", "valueString": "x"}`),
+		"rule 4: the topic's own, top level":           edit(t, baseSubscription, `"id": "sub-1",`, `"id": "sub-1", "extension": [{"url": "`+testTopicExt+`", "valueString": "x"}],`),
 		"rule 4: every Backport extension in its place": edit(t, baseSubscription, heartbeat, heartbeat+
 			`, {"url": "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-timeout", "valueUnsignedInt": 30}`+
 			`, {"url": "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-max-count", "valuePositiveInt": 5}`),
@@ -66,24 +75,27 @@ func TestCheckShape(t *testing.T) {
 	}
 	refused := map[string]string{
 		// Rule 1.
-		"rule 1: no backport profile":        edit(t, baseSubscription, backportProfile, `"http://hl7.org/fhir/us/davinci-pas/StructureDefinition/profile-subscription"`),
-		"rule 1: no meta":                    edit(t, baseSubscription, `"meta": {`, `"metaX": {`),
-		"rule 1: a profile that is a prefix": edit(t, baseSubscription, backportProfile, `"http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-subscriptionX"`),
-		"rule 1: the wrong canonical":        edit(t, baseSubscription, `"criteria": "http://example.org/SubscriptionTopic/test"`, `"criteria": "http://example.org/SubscriptionTopic/other"`),
-		"rule 1: a canonical prefix":         edit(t, baseSubscription, `"criteria": "http://example.org/SubscriptionTopic/test"`, `"criteria": "http://example.org/SubscriptionTopic/test2"`),
-		"rule 1: an empty version":           edit(t, baseSubscription, `"criteria": "http://example.org/SubscriptionTopic/test"`, `"criteria": "http://example.org/SubscriptionTopic/test|"`),
+		"rule 1: the wrong canonical": edit(t, baseSubscription, `"criteria": "http://example.org/SubscriptionTopic/test"`, `"criteria": "http://example.org/SubscriptionTopic/other"`),
+		"rule 1: a canonical prefix":  edit(t, baseSubscription, `"criteria": "http://example.org/SubscriptionTopic/test"`, `"criteria": "http://example.org/SubscriptionTopic/test2"`),
+		"rule 1: an empty version":    edit(t, baseSubscription, `"criteria": "http://example.org/SubscriptionTopic/test"`, `"criteria": "http://example.org/SubscriptionTopic/test|"`),
 		"rule 1: a query after the canonical": edit(t, baseSubscription, `"criteria": "http://example.org/SubscriptionTopic/test"`,
 			`"criteria": "http://example.org/SubscriptionTopic/test?org-identifier=1234567893"`),
 		"rule 1: a query after the version": edit(t, baseSubscription, `"criteria": "http://example.org/SubscriptionTopic/test"`, `"criteria": "http://example.org/SubscriptionTopic/test|1?x=1"`),
 		"rule 1: a classic criteria":        edit(t, baseSubscription, `"criteria": "http://example.org/SubscriptionTopic/test"`, `"criteria": "ClaimResponse?status=active"`),
 		"rule 1: no criteria":               edit(t, baseSubscription, `"criteria": "http://example.org/SubscriptionTopic/test",`, ``),
 		// Rule 2.
-		"rule 2: a websocket channel":    edit(t, baseSubscription, `"type": "rest-hook"`, `"type": "websocket"`),
-		"rule 2: an email channel":       edit(t, baseSubscription, `"type": "rest-hook"`, `"type": "email"`),
-		"rule 2: no channel type":        edit(t, baseSubscription, `"type": "rest-hook",`, ``),
-		"rule 2: an XML payload":         edit(t, baseSubscription, `"payload": "application/fhir+json"`, `"payload": "application/fhir+xml"`),
-		"rule 2: a JSON payload":         edit(t, baseSubscription, `"payload": "application/fhir+json"`, `"payload": "application/json"`),
-		"rule 2: no payload":             edit(t, baseSubscription, `"payload": "application/fhir+json",`, ``),
+		"rule 2: a websocket channel":                     edit(t, baseSubscription, `"type": "rest-hook"`, `"type": "websocket"`),
+		"rule 2: an email channel":                        edit(t, baseSubscription, `"type": "rest-hook"`, `"type": "email"`),
+		"rule 2: no channel type":                         edit(t, baseSubscription, `"type": "rest-hook",`, ``),
+		"rule 2: an XML payload":                          edit(t, baseSubscription, `"payload": "application/fhir+json"`, `"payload": "application/fhir+xml"`),
+		"rule 2: a JSON payload":                          edit(t, baseSubscription, `"payload": "application/fhir+json"`, `"payload": "application/json"`),
+		"rule 2: a payload in another case, another type": edit(t, baseSubscription, `"payload": "application/fhir+json"`, `"Payload": "application/fhir+xml"`),
+		"rule 2: a payload in another case alone":         edit(t, baseSubscription, `"payload": "application/fhir+json"`, `"Payload": "application/fhir+json"`),
+		// No payload and no _payload: notifications with no body, which the
+		// notification leg cannot bind to a subject.
+		"rule 2: no payload and no content": edit(t, edit(t, baseSubscription, `"payload": "application/fhir+json",`, ``),
+			"\n    \"_payload\": {\n      \"extension\": [{\"url\": \"http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-payload-content\", \"valueCode\": \"full-resource\"}]\n    },", ""),
+		"rule 2: a null payload":         edit(t, baseSubscription, `"payload": "application/fhir+json"`, `"payload": null`),
 		"rule 2: empty content":          edit(t, baseSubscription, content, `"valueCode": "empty"`),
 		"rule 2: an unknown content":     edit(t, baseSubscription, content, `"valueCode": "everything"`),
 		"rule 2: no content":             edit(t, baseSubscription, `"url": "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-payload-content"`, `"url": "`+testTopicExt+`"`),
@@ -143,6 +155,34 @@ func TestCheckShape(t *testing.T) {
 			t.Errorf("%s: %+v, want a refusal naming %q", name, r, row.reason)
 		}
 	}
+	// The channel rules name their reasons: a channel-type extension would
+	// deliver around the network's notification address, and a channel
+	// stating no payload content asks for notifications with no body.
+	for name, c := range map[string]struct{ body, reason string }{
+		"a channel-type extension on channel.type": {edit(t, baseSubscription, `"type": "rest-hook",`, `"type": "rest-hook", "_type": {"extension": [{"url": "`+extChannelType+`", "valueCoding": {"system": "http://example.org/channel-types", "code": "zulip"}}]},`),
+			"deliver around the network's notification address"},
+		"no payload and no content": {edit(t, edit(t, baseSubscription, `"payload": "application/fhir+json",`, ``),
+			"\n    \"_payload\": {\n      \"extension\": [{\"url\": \"http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-payload-content\", \"valueCode\": \"full-resource\"}]\n    },", ""),
+			"names nothing the notification leg can bind to a subject"},
+	} {
+		r := CheckShape(mustSubscription(t, c.body), topic, subscriberA)
+		wantRefusal(t, name, r, http.StatusForbidden, recording.RefusalAuthority)
+		if r != nil && !strings.Contains(r.Reason, c.reason) {
+			t.Errorf("%s: reason %q, want it to say %q", name, r.Reason, c.reason)
+		}
+	}
+	// An extension the network does not know is refused naming why: it may
+	// widen what the notifier's system sends, or to whom.
+	for name, body := range map[string]string{
+		"a server's payload search criteria, top level": edit(t, baseSubscription, `"id": "sub-1",`, `"id": "sub-1", "extension": [{"url": "http://hapifhir.io/fhir/StructureDefinition/subscription-payload-search-criteria", "valueString": "ClaimResponse?"}],`),
+		"an unknown extension on channel":               edit(t, baseSubscription, heartbeat, heartbeat+`, {"url": "http://example.org/x", "valueBoolean": true}`),
+	} {
+		r := CheckShape(mustSubscription(t, body), topic, subscriberA)
+		wantRefusal(t, name, r, http.StatusForbidden, recording.RefusalAuthority)
+		if r != nil && !strings.Contains(r.Reason, "cannot tell whether an extension it does not know widens what the notifier's system sends, or to whom") {
+			t.Errorf("%s: reason %q, want it to say why", name, r.Reason)
+		}
+	}
 	// empty is never carried, even for a topic that would list it.
 	wantRefusal(t, "rule 2: empty, a topic listing it", CheckShape(mustSubscription(t, edit(t, baseSubscription, content, `"valueCode": "empty"`)), testTopic{listsEmpty: true}, subscriberA),
 		http.StatusForbidden, recording.RefusalAuthority)
@@ -151,6 +191,17 @@ func TestCheckShape(t *testing.T) {
 	wantRefusal(t, "a CDex-like topic, full-resource", CheckShape(mustSubscription(t, cdex), cdexTopic, subscriberA), http.StatusForbidden, recording.RefusalAuthority)
 	if r := CheckShape(mustSubscription(t, edit(t, cdex, content, `"valueCode": "id-only"`)), cdexTopic, subscriberA); r != nil {
 		t.Errorf("a CDex-like topic, id-only: %+v", r)
+	}
+	// Rule 1 and rule 2's payload value left out hold for the CDex-like topic too.
+	cdexIDOnly := edit(t, cdex, content, `"valueCode": "id-only"`)
+	for name, body := range map[string]string{
+		"a topic's own profile alone": edit(t, cdexIDOnly, backportProfile, `"http://example.org/StructureDefinition/task-topic-subscription"`),
+		"no meta":                     edit(t, cdexIDOnly, "  \"meta\": {\n    \"profile\": [\"http://example.org/StructureDefinition/test-subscription\", "+backportProfile+"]\n  },\n", ""),
+		"no payload value":            edit(t, cdexIDOnly, `"payload": "application/fhir+json",`, ``),
+	} {
+		if r := CheckShape(mustSubscription(t, body), cdexTopic, subscriberA); r != nil {
+			t.Errorf("a CDex-like topic, %s: %+v", name, r)
+		}
 	}
 }
 
@@ -170,19 +221,20 @@ func TestParseFilters(t *testing.T) {
 		values []string
 		want   []FilterParam
 	}{
-		"the bare form":    {[]string{"org-identifier=1234567893"}, []FilterParam{{Name: "org-identifier", Values: []FilterValue{{Value: "1234567893"}}}}},
-		"the query form":   {[]string{"Bundle?org-identifier=1234567893"}, []FilterParam{{Name: "org-identifier", Values: []FilterValue{{Value: "1234567893"}}}}},
-		"a token":          {[]string{"org-identifier=http://hl7.org/fhir/sid/us-npi|1234567893"}, []FilterParam{{Name: "org-identifier", Values: []FilterValue{{System: "http://hl7.org/fhir/sid/us-npi", HasSystem: true, Value: "1234567893"}}}}},
-		"the empty system": {[]string{"org-identifier=|1234567893"}, []FilterParam{{Name: "org-identifier", Values: []FilterValue{{HasSystem: true, Value: "1234567893"}}}}},
-		"comma-separated":  {[]string{"org-identifier=a,s|b,|c"}, []FilterParam{{Name: "org-identifier", Values: []FilterValue{{Value: "a"}, {System: "s", HasSystem: true, Value: "b"}, {HasSystem: true, Value: "c"}}}}},
-		"a modifier":       {[]string{"Task?requester:identifier=s|p&status=requested"}, []FilterParam{{Name: "requester", Modifier: "identifier", Values: []FilterValue{{System: "s", HasSystem: true, Value: "p"}}}, {Name: "status", Values: []FilterValue{{Value: "requested"}}}}},
-		"two extensions":   {[]string{"a=1", "b=2"}, []FilterParam{{Name: "a", Values: []FilterValue{{Value: "1"}}}, {Name: "b", Values: []FilterValue{{Value: "2"}}}}},
-		"a chained name":   {[]string{"owner.identifier=x"}, []FilterParam{{Name: "owner.identifier", Values: []FilterValue{{Value: "x"}}}}},
-		"no filter":        {nil, []FilterParam{}},
+		"the bare form":      {[]string{"org-identifier=1234567893"}, []FilterParam{{Name: "org-identifier", Values: []FilterValue{{Value: "1234567893"}}}}},
+		"the query form":     {[]string{"Bundle?org-identifier=1234567893"}, []FilterParam{{ResourceType: "Bundle", Name: "org-identifier", Values: []FilterValue{{Value: "1234567893"}}}}},
+		"a token":            {[]string{"org-identifier=http://hl7.org/fhir/sid/us-npi|1234567893"}, []FilterParam{{Name: "org-identifier", Values: []FilterValue{{System: "http://hl7.org/fhir/sid/us-npi", HasSystem: true, Value: "1234567893"}}}}},
+		"the empty system":   {[]string{"org-identifier=|1234567893"}, []FilterParam{{Name: "org-identifier", Values: []FilterValue{{HasSystem: true, Value: "1234567893"}}}}},
+		"comma-separated":    {[]string{"org-identifier=a,s|b,|c"}, []FilterParam{{Name: "org-identifier", Values: []FilterValue{{Value: "a"}, {System: "s", HasSystem: true, Value: "b"}, {HasSystem: true, Value: "c"}}}}},
+		"a modifier":         {[]string{"Task?requester:identifier=s|p&status=requested"}, []FilterParam{{ResourceType: "Task", Name: "requester", Modifier: "identifier", Values: []FilterValue{{System: "s", HasSystem: true, Value: "p"}}}, {ResourceType: "Task", Name: "status", Values: []FilterValue{{Value: "requested"}}}}},
+		"two extensions":     {[]string{"a=1", "b=2"}, []FilterParam{{Name: "a", Values: []FilterValue{{Value: "1"}}}, {Name: "b", Values: []FilterValue{{Value: "2"}}}}},
+		"two resource types": {[]string{"ClaimResponse?a=1", "Patient?b=2"}, []FilterParam{{ResourceType: "ClaimResponse", Name: "a", Values: []FilterValue{{Value: "1"}}}, {ResourceType: "Patient", Name: "b", Values: []FilterValue{{Value: "2"}}}}},
+		"a chained name":     {[]string{"owner.identifier=x"}, []FilterParam{{Name: "owner.identifier", Values: []FilterValue{{Value: "x"}}}}},
+		"no filter":          {nil, []FilterParam{}},
 	} {
 		got, r := ParseFilters(filtered(row.values...))
 		if r != nil || !slices.EqualFunc(got, row.want, func(a, b FilterParam) bool {
-			return a.Name == b.Name && a.Modifier == b.Modifier && slices.Equal(a.Values, b.Values)
+			return a.ResourceType == b.ResourceType && a.Name == b.Name && a.Modifier == b.Modifier && slices.Equal(a.Values, b.Values)
 		}) {
 			t.Errorf("%s: %+v, %+v; want %+v", name, got, r, row.want)
 		}

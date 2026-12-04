@@ -293,6 +293,30 @@ func (g *Gateway) handleInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	r = r.WithContext(withRequestFrameSubscribe(r.Context(), subscribe))
 
+	// A leg that states its requester names the sender the network
+	// authenticated to this gateway's participant's system on every call
+	// made there within the leg (requesterstatement.go). A sender it cannot
+	// state is answered here, before anything is sent: this gateway's own
+	// fault for an entry dropped since the requester was resolved, or a
+	// refusal on per-leg authority for an entry of a role the leg's row does
+	// not take as its sender's.
+	if spec.StatesRequester {
+		st, status, msg := g.stateRequester(env.Metadata.Sender, spec.RequesterRoles)
+		switch {
+		case status == http.StatusForbidden:
+			x.refusing(RefusalAuthority)
+			g.refuseInboundRequest(w, r, env, tok, status, msg)
+			return
+		case status != 0:
+			// No answer can be sealed to a requester the registry does not
+			// hold: the bare 500 of this gateway's own failure.
+			x.ownFailure()
+			writeJSON(w, status, map[string]string{"error": msg})
+			return
+		}
+		r = r.WithContext(g.withRequesterStatement(r.Context(), st))
+	}
+
 	g.diagnosticStage(r.Context(), "recipient.request", env.Metadata.TransactionType, body, 0, "")
 	// The leg is verified and open: what follows is its answer.
 	x.unwrapDone()

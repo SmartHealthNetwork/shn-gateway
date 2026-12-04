@@ -64,7 +64,7 @@ func TestMintDirectBearer_Claims(t *testing.T) {
 }
 
 // TestPostCRD_BearerAndAud proves PostCRD POSTs to {IngressURL}{path} with a
-// bearer whose aud is {IngressBase}{path} (the audUnder contract).
+// bearer whose aud is {IngressBase}{path}, the URL called.
 func TestPostCRD_BearerAndAud(t *testing.T) {
 	var gotAuth, gotPath, gotCT string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

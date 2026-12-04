@@ -17,6 +17,7 @@ const (
 	reasonCDexRequestCode                  refusalReason = errCDexRequestCode
 	reasonCDexRequestNoPatient             refusalReason = errCDexRequestNoPatient
 	reasonNextQuestionNotInput             refusalReason = errNextQuestionNotInput
+	reasonNextQuestionTwoWays              refusalReason = errNextQuestionTwoWays
 	reasonNextQuestionNoSubject            refusalReason = errNextQuestionNoSubject
 	reasonNextQuestionNotPatient           refusalReason = errNextQuestionNotPatient
 	reasonNoCoverage                       refusalReason = noCoverageInRequestOrSoR
@@ -42,6 +43,9 @@ const (
 	reasonNextQuestionUnknownPayer         refusalReason = errNextQuestionUnknownPayer
 	reasonNextQuestionNoSubpath            refusalReason = errNextQuestionNoSubpath
 	reasonNextQuestionTwoAddresses         refusalReason = errNextQuestionTwoAddresses
+	reasonNextQuestionIssuerConflicted     refusalReason = errNextQuestionIssuerConflicted
+	reasonNextQuestionIssuerNotAPayer      refusalReason = errNextQuestionIssuerNotAPayer
+	reasonNextQuestionIssuerTooMany        refusalReason = errNextQuestionIssuerTooMany
 	reasonAttachmentBudget                 refusalReason = errAttachmentBudget
 	reasonAttachmentOverDeclared           refusalReason = errAttachmentTooLarge
 	reasonEligibilityBatchLimit            refusalReason = msgEligibilityBatchLimit
@@ -53,6 +57,72 @@ const (
 	reasonPASSubscriptionNotFound          refusalReason = errPASSubscriptionNotFound
 	reasonPASSubscriptionPlainBaseNotTaken refusalReason = errPASSubscriptionPlainBaseNotTaken
 	reasonPASSubscriptionNotFoundNotTaken  refusalReason = errPASSubscriptionNotFoundNotTaken
+)
+
+// The provider DTR ingress's refusals of a $questionnaire-package request it
+// cannot read whole (workstream_pa_dtr_ingress.go), each made at every level
+// on the network primitive named beside it.
+const (
+	// A request whose patient cannot be read (authority), or that repeats a
+	// member name (integrity).
+	reasonDTRPackageUnreadable refusalReason = errDTRPackageUnreadable
+	// A request past the relay's carrying limits (limit); the answer adds
+	// which limit.
+	reasonDTRPackagePastLimits refusalReason = "questionnaire-package request is past the relay's carrying limits"
+	// A request nothing in which names a patient (authority).
+	reasonDTRCannotBind             refusalReason = errDTRCannotBind
+	reasonDTRCoverageNamesNoPatient refusalReason = "questionnaire-package coverage names no patient"
+	reasonDTROrderNamesNoPatient    refusalReason = "questionnaire-package order names no patient"
+	// A coverage parameter that carries no resource, or whose resource is not
+	// a Coverage: routing and addressing, not authority. On the provider's
+	// side the Coverage names the payer the request is addressed to, so a
+	// request whose Coverage cannot be read cannot be addressed (routing).
+	reasonDTRCoverageNoResource  refusalReason = errDTRCoverageNoResource
+	reasonDTRCoverageNotCoverage refusalReason = errDTRCoverageNotCoverage
+	// A coverage's payor reference the resources read do not resolve, in a
+	// request part of which could not be read: the payor may be in that
+	// part, so the request cannot be addressed (routing), and nothing else is
+	// asked, which could address a payer the request contradicts.
+	reasonPayorMayBeUnread refusalReason = "the coverage's payor cannot be resolved: part of the request cannot be read, and the payor Organization may be in it"
+)
+
+// The provider PAS ingress's refusals of a Claim Bundle it cannot read, each
+// on the network primitive named beside it (readConformantPASSubjects).
+const (
+	// A Bundle that is not one JSON document, whose entry list cannot be
+	// read, or with an entry before its Claim that cannot be read: its
+	// patient cannot be read (authority). One that repeats a member name
+	// (integrity).
+	reasonPASBundleUnreadable refusalReason = errPASBundleUnreadable
+	reasonPASEntryUnreadable  refusalReason = errPASEntryUnreadable
+	// A Bundle past the relay's carrying limits (limit); the answer adds which
+	// limit.
+	reasonPASBundlePastLimits refusalReason = "PAS request is past the relay's carrying limits"
+	// A request that is not a Bundle, or whose Claim names no patient
+	// (authority).
+	reasonPASNotABundle     refusalReason = errPASNotABundle
+	reasonPASNoClaimPatient refusalReason = errPASNoClaimPatient
+	// A Bundle that carries no Coverage, or with an entry before its first
+	// Coverage that cannot be read, which may be the Coverage the request is
+	// routed by: on the provider's side the Coverage's payor addresses the
+	// request, so it cannot be addressed (routing).
+	reasonPASNoCoverage          refusalReason = errPASNoCoverage
+	reasonPASCoverageMayBeUnread refusalReason = errPASCoverageMayBeUnread
+	// A Bundle with an entry that cannot be read and may be a Claim, before
+	// any Claim carrying related[] is read: whether the request amends a
+	// prior authorization, and so which leg and authority it takes, cannot
+	// be read (authority).
+	reasonPASAmendmentMayBeUnread refusalReason = errPASAmendmentMayBeUnread
+	// The update read's refusals on the leg-pick read at the provider's
+	// ingress: an update bundle it cannot read, one that is no Bundle, and a
+	// Claim whose related[] (the prior authorization an amendment binds, so
+	// which leg the request takes) it cannot read (authority).
+	reasonPASUpdateBundleUnreadable refusalReason = "parse claim update bundle failed"
+	reasonPASUpdateNotABundle       refusalReason = "PAS update request is not a Bundle"
+	reasonPASUpdateClaimUnreadable  refusalReason = "parse update Claim entry failed"
+	// A URN Claim.patient an entry whose fullUrl cannot be read may answer
+	// too: the patient cannot be identified (authority).
+	reasonPASPatientReferenceAmbiguous refusalReason = errPASPatientReferenceAmbiguousText
 )
 
 // The refusals of a provider ingress route's scope (workstream_pa_routescope.go);
@@ -74,7 +144,7 @@ func paRefusalReasons() []refusalReason {
 		reasonCDexSubmissionTwoWays, reasonCDexRequestTwoWays, reasonEligibilityTwoWays,
 		reasonEligibilityAnotherCase, reasonEligibilityReplacedValue, reasonEligibilityNamesNoOne, reasonCDexNoMember,
 		reasonCDexRequestNotTask, reasonCDexRequestCode, reasonCDexRequestNoPatient,
-		reasonNextQuestionNotInput, reasonNextQuestionNoSubject, reasonNextQuestionNotPatient,
+		reasonNextQuestionNotInput, reasonNextQuestionTwoWays, reasonNextQuestionNoSubject, reasonNextQuestionNotPatient,
 		reasonNoCoverage, reasonNoCoverageToRouteBy,
 		reasonCoverageNotSearchable, reasonCoverageUnreadable, reasonCoveragesNameTwoPayers,
 		reasonCRDLineUnchanged, reasonDTRLineUnchanged, reasonFramedDTRUnsupported,
@@ -83,6 +153,7 @@ func paRefusalReasons() []refusalReason {
 		reasonCDexRequestOwnerTwoProviders, reasonEligibilityTwoPayers, reasonEligibilityNoPayer,
 		reasonEligibilityRequestTwoPayers, reasonEligibilityAmbiguousRef, reasonNextQuestionAddress,
 		reasonNextQuestionNoPayer, reasonNextQuestionUnknownPayer, reasonNextQuestionNoSubpath, reasonNextQuestionTwoAddresses,
+		reasonNextQuestionIssuerConflicted, reasonNextQuestionIssuerNotAPayer, reasonNextQuestionIssuerTooMany,
 		reasonAttachmentBudget, reasonAttachmentOverDeclared,
 		reasonEligibilityBatchLimit,
 		reasonCDexReadPlainBase, reasonCDexReadPath, reasonCDexReadBody,
@@ -100,6 +171,14 @@ func paRefusalReasons() []refusalReason {
 		reasonScopeCDSService, reasonScopeDTR, reasonScopePASSubmit, reasonScopePASInquire,
 		reasonScopePASPayers, reasonScopeCDexPayers, reasonScopeEligibility, reasonScopeAttachment,
 		reasonPASSubscriptionNoPayer,
+		reasonDTRPackageUnreadable, reasonDTRPackagePastLimits, reasonDTRCannotBind,
+		reasonDTRCoverageNamesNoPatient, reasonDTROrderNamesNoPatient,
+		reasonDTRCoverageNoResource, reasonDTRCoverageNotCoverage, reasonPayorMayBeUnread,
+		reasonPASBundleUnreadable, reasonPASEntryUnreadable, reasonPASBundlePastLimits,
+		reasonPASNotABundle, reasonPASNoClaimPatient, reasonPASNoCoverage, reasonPASCoverageMayBeUnread,
+		reasonPASAmendmentMayBeUnread,
+		reasonPASUpdateBundleUnreadable, reasonPASUpdateNotABundle, reasonPASUpdateClaimUnreadable,
+		reasonPASPatientReferenceAmbiguous,
 	}
 }
 

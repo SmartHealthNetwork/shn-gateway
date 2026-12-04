@@ -122,6 +122,9 @@ func subjectLegs() map[string]subjectLeg {
 			top:    parameter("relative"),
 			nested: func(doc, p map[string]any) { parameter("relatives")(doc, inBundle(p)) },
 			provider: func(g *Gateway, b []byte) (string, int, string) {
+				// An opt-in refusal the request met is answered once the
+				// network rules have judged it (prepareDTRPackageRequest
+				// answers it): it is the binding's answer.
 				out, status, msg := g.prepareDTRPackageRequest(ctx, b)
 				return out.pci, status, msg
 			},

@@ -411,9 +411,23 @@ func (g *Gateway) collectCertification(w *certificationWorker, job certification
 // bundle (the licensed X12 code systems no lane loads), and on a 2.0 lane on a
 // CRD code system it does not load. Unknown code '<system>#<code>' is not one
 // of them: the validator holds that code system, and the code is not in it.
+//
+// The verdict comes under one of uncheckedCodeSystemMessageIDs: HAPI 8.x passes
+// it through as Terminology_PassThrough_TX_Message, and HAPI 9.0 gives the same
+// verdict, the same diagnostics, the id UNKNOWN_CODESYSTEM.
+// The shapes are the seam deeperIssue marks: a wording no shape matches reads
+// structural, so drift fails closed.
 var uncheckedCodeSystemShapes = []*regexp.Regexp{
 	regexp.MustCompile(`^CodeSystem is unknown and can't be validated: (\S+) for '`),
 	regexp.MustCompile(`^Unable to expand ValueSet because CodeSystem could not be found: (\S+?)(?: \(validating against |$)`),
+}
+
+// uncheckedCodeSystemMessageIDs are the ids an engine gives a code system it
+// cannot check: HAPI 8.x's pass-through, kept for lanes still on it (a
+// participant's own validator, a rollback), and HAPI 9.0's own id.
+var uncheckedCodeSystemMessageIDs = map[string]bool{
+	"Terminology_PassThrough_TX_Message": true,
+	"UNKNOWN_CODESYSTEM":                 true,
 }
 
 // uncheckedCodeSystem is the code system an error issue says the validator
@@ -424,7 +438,7 @@ var uncheckedCodeSystemShapes = []*regexp.Regexp{
 // set may be drawn from systems the validator holds, and a code from an
 // unknown system is then a miss it did decide.
 func uncheckedCodeSystem(iss shnsdk.Issue) (system string, unexpandable bool, ok bool) {
-	if iss.Severity != "error" || iss.MessageID != "Terminology_PassThrough_TX_Message" {
+	if iss.Severity != "error" || !uncheckedCodeSystemMessageIDs[iss.MessageID] {
 		return "", false, false
 	}
 	for i, shape := range uncheckedCodeSystemShapes {

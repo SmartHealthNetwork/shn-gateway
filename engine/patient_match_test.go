@@ -146,6 +146,13 @@ func TestEligibility_RecordsUnknownMemberIsThePayersAnswer(t *testing.T) {
 // in its envelope and token, as a federated query does.
 func sendConsented(t *testing.T, p *levelPayer, leg string, body []byte, subject, consentRef string) payerAnswer {
 	t.Helper()
+	return sendConsentedFor(t, p, leg, body, subject, consentRef, "")
+}
+
+// sendConsentedFor is sendConsented with a token that names custodian ("" for
+// none), signed by the Authorization Framework's key as the Hub carries it.
+func sendConsentedFor(t *testing.T, p *levelPayer, leg string, body []byte, subject, consentRef, custodian string) payerAnswer {
+	t.Helper()
 	p.seq++
 	spec, _ := legSpecFor(leg)
 	corr := fmt.Sprintf("corr-%s-%d", leg, p.seq)
@@ -159,7 +166,7 @@ func sendConsented(t *testing.T, p *levelPayer, leg string, body []byte, subject
 	}
 	tok := signTestToken(shnsdk.Token{
 		Operation: spec.Op, Subject: subject, Frame: spec.ReqFrame, Holder: p.requester.ID, ConsentRef: consentRef,
-		CorrelationID: corr, Expiry: clock.Add(time.Hour), PayloadHash: sha256hexT(env.Ciphertext),
+		CorrelationID: corr, Expiry: clock.Add(time.Hour), PayloadHash: sha256hexT(env.Ciphertext), Custodian: custodian,
 	}, p.authzPriv)
 	tb, err := json.Marshal(tok)
 	if err != nil {

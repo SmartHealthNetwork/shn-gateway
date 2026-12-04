@@ -145,7 +145,7 @@ var invariantMessageID = regexp.MustCompile(`^https?://[^\s#]+#[A-Za-z][A-Za-z0-
 // validator cannot tell apart from one it has not loaded, so it too is
 // recorded), and the terminology
 // service's own verdict passed through (an unknown code, or a code system it
-// cannot check). A member of the family that no lane produces
+// cannot check; HAPI 9.0 gives the second its own id, deeperIssue). A member of the family that no lane produces
 // stays out until a lane shows it. Any other terminology message id (a
 // relative or malformed system, a near-miss of a known one, a value set used
 // as a system, a missing binding) refuses, like every id this table does
@@ -163,6 +163,38 @@ var terminologyMessageIDs = map[string]bool{
 // id, and no id, is structural.
 func deeperMessageID(id string) bool {
 	return terminologyMessageIDs[id] || invariantMessageID.MatchString(id)
+}
+
+// deeperIssue reports whether an error issue names a deeper rule. HAPI 9.0
+// gives the terminology service's verdict on a code system it cannot check
+// the id UNKNOWN_CODESYSTEM, with the diagnostics HAPI 8.x passed through as
+// Terminology_PassThrough_TX_Message; only that verdict, read by its
+// shape (uncheckedCodeSystem), joins the family. The validator core's own
+// UNKNOWN_CODESYSTEM message, which both versions give that id, stays
+// structural, as it read before. Only the words tell them apart: on the 9.0
+// lanes both carry the same structured fields (code processing, the one
+// java-core-messageId coding, the line, column and message-id extensions),
+// and HAPI's not-found coding does not reach the answer. 8.12's pass-through
+// was told apart by the same words (uncheckedCodeSystemShapes).
+//
+// SEAM: this decides by text, which the rule of deciding by structure forbids;
+// it is accepted only as a seam, tracked on the platform under this function's
+// name, until HAPI FHIR gives the verdict an id or a field of its own. The
+// invariant that keeps it safe is that it fails closed: only an error whose
+// wording matches a shape reads as a terminology gap, and any other wording, a
+// reworded verdict included, reads structural (refused at structural and
+// strict, recorded at observe), never a silent pass. The drift tripwire is the
+// live-lane rows under make validate that assert the verdict this wording
+// decides: TestCarriedAnswerTerminologyGapReadsUnchecked (test/conformance,
+// X12 codes read unchecked on every lane) and the PAS request walked at 2.2
+// (checkWalkedPASRequestAtTwoTwo, unchecked for its CPT code), which a change
+// of wording fails.
+func deeperIssue(iss shnsdk.Issue) bool {
+	if iss.MessageID == "UNKNOWN_CODESYSTEM" {
+		_, _, ok := uncheckedCodeSystem(iss)
+		return ok
+	}
+	return deeperMessageID(iss.MessageID)
 }
 
 // The two profile-match summaries HAPI adds when a resource matches none of

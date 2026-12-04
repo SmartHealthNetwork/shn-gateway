@@ -2,37 +2,38 @@
   "behavior": "Explicit profile absence always produces a canonical-specific error; resolver execution failures propagate unchanged. In-band profile policy is unchanged. The validator's regex guard runs on the calling thread and answers most of the spec's primitive regexes without the regex engine, verbatim from org.hl7.fhir.core 7.0.3; its 500 ms limit is unchanged.",
   "changed_class": "org/hl7/fhir/common/hapi/validation/validator/ValidatorWrapper.class",
   "changed_utilities_classes": "org/hl7/fhir/utilities/regex/",
-  "compiler_image": "eclipse-temurin:21.0.11_10-jdk-jammy@sha256:dbfd085220ae632a0830166e443747d1ee89e9038d92e3b48c3e5e9d8292b9a7",
+  "compiler_image": "eclipse-temurin:21.0.13.1_2-jdk-jammy@sha256:d8f38a1b0dd10ea48bfdd161614157d29ef6154ca86371446dcd54cadcda8faf",
   "format": "validator-backport-v2",
   "hapi_sources": {
     "linux/amd64": {
-      "hapi_source_child": "sha256:88489ad986f38d35ec0e216a0660db42cb55329275efdc5913dfe1d2f2afbe53",
-      "input_war_sha256": "a256639a442672571f948bb6502788ae5a93b2be92bf64cb7e97f7104ac3f678",
-      "input_war_size": "388197072"
+      "hapi_source_child": "sha256:ae7c5abd7b6c6c34af4142ba28b2ccf47509a2de62447a513a5561d88d41fa69",
+      "input_war_sha256": "f79f6554b54bb28917d6b0f00396c6eb3f312de1d919c0966176b7fc22f226b5",
+      "input_war_size": "410012797"
     },
     "linux/arm64": {
-      "hapi_source_child": "sha256:4d59628d42b3556b2dcd274d26054a43ba53697ebdae0fd71e6a5475065ed22d",
-      "input_war_sha256": "d784462f9a5de7385c4f6b2fcfeec3d7d2316270d5bb2e6fb73cb6ed0c5de749",
-      "input_war_size": "388197072"
+      "hapi_source_child": "sha256:7462b2c2a0576f4b5fd55848b61b00635bfefa1fd5cfdd787cab5f8f1aea8a43",
+      "input_war_sha256": "cec623d1a1b74b205dba0edb8b5009733949db750fcb4b14dbc148fa9648415d",
+      "input_war_size": "410012797"
     }
   },
   "java_release": 17,
+  "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
   "license": "Apache-2.0",
   "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
   "outputs": {
     "linux/amd64": {
       "output_class_sha256": "51c76b59364b8927a40efb29232945289974ff540b53b623adc9031886bb47f5",
-      "output_jar_sha256": "4e4404a651dd94da633c51aeef875bc555f6c1826e865f5a940cb022447b81b8",
+      "output_jar_sha256": "36f1809a75ae45e96c7012412c450bfa2539cc6dffa5296b11e95fd36dfeefef",
       "output_regex_classes_sha256": "f4c175e9785c74f4f3cd99e6affffb022436d730687c9faab4d52312fadcd12b",
-      "output_utilities_jar_sha256": "0ab4627fa225da1afc9f5534866102a5faed57d1716419fefc92aefd041919f0",
-      "output_war_sha256": "b64dedc124ae04907b50e938825031f0620d525ce11a1d07e9505a4108662b4d"
+      "output_utilities_jar_sha256": "d282310e0a714935a54ce165e6eb2a55601e229a57ee445d8aff0b29756e1bac",
+      "output_war_sha256": "9e7c44fbf0c57cc6dfe514cf0e2ac78168b5101bde46ef4d779d8629a155dfa6"
     },
     "linux/arm64": {
       "output_class_sha256": "51c76b59364b8927a40efb29232945289974ff540b53b623adc9031886bb47f5",
-      "output_jar_sha256": "4e4404a651dd94da633c51aeef875bc555f6c1826e865f5a940cb022447b81b8",
+      "output_jar_sha256": "36f1809a75ae45e96c7012412c450bfa2539cc6dffa5296b11e95fd36dfeefef",
       "output_regex_classes_sha256": "f4c175e9785c74f4f3cd99e6affffb022436d730687c9faab4d52312fadcd12b",
-      "output_utilities_jar_sha256": "0ab4627fa225da1afc9f5534866102a5faed57d1716419fefc92aefd041919f0",
-      "output_war_sha256": "10c2d50e2bb630a744f0f068ed1b1055a4c6d5b361c922ea8777d1026e02cbfd"
+      "output_utilities_jar_sha256": "d282310e0a714935a54ce165e6eb2a55601e229a57ee445d8aff0b29756e1bac",
+      "output_war_sha256": "e50faa8c32762e5bd6c5f9b009f77cfae74349baf5a7a450f1d2dd9a66684c59"
     }
   },
   "patched_source_sha256": "d8914aa341cd9ebe2414ec8a06b48fe975780b0fc9c1355d1451f3fc1f7fccd9",
@@ -42,9 +43,9 @@
   "regex_upstream_path": "org.hl7.fhir.utilities/src/main/java/org/hl7/fhir/utilities/regex/",
   "regex_upstream_repository": "https://github.com/hapifhir/org.hl7.fhir.core",
   "regex_upstream_tag": "7.0.3",
-  "upstream_commit": "7ab4c7c7c49281496faa1b3c2498a652457669ae",
+  "upstream_commit": "28e4e97ccf2035af9be7c00612a01d82d366f18c",
   "upstream_path": "hapi-fhir-validation/src/main/java/org/hl7/fhir/common/hapi/validation/validator/ValidatorWrapper.java",
   "upstream_repository": "https://github.com/hapifhir/hapi-fhir",
   "upstream_source_sha256": "5050c7693096e31a9f26c9fbd68c60780bd16db7fc51b404a2095e9b95568be0",
-  "upstream_tag": "v8.12.0"
+  "upstream_tag": "v9.0.0"
 }

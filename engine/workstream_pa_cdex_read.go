@@ -145,7 +145,6 @@ func (g *Gateway) handleCDexTaskReadInbound(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	payer := env.Metadata.Sender
-	ids := g.attestedPayerIDs(payer)
 	tail := path.ID
 	if path.VersionID != "" {
 		tail += "/_history/" + path.VersionID
@@ -162,7 +161,6 @@ func (g *Gateway) handleCDexTaskReadInbound(w http.ResponseWriter, r *http.Reque
 	// named as the attachment request's forward is.
 	ctx = withNativeForward(withResponderCorrelation(ctx, env.Metadata.CorrelationID))
 	exchangeOf(ctx).trackForward()
-	ctx = withForwardHeaders(ctx, http.Header{RequesterHeader: {requesterHeaderValue(payer, ids)}})
 	up, bad, err := st.cdexTask.readCDexTask(ctx, read.client, target, body)
 	r = r.WithContext(ctx)
 	if err != nil {
@@ -186,7 +184,8 @@ func (g *Gateway) handleCDexTaskReadInbound(w http.ResponseWriter, r *http.Reque
 		g.refuseInbound(w, r, legCDexTaskRead, env, tok, answerTok, status, msg, nil)
 		return
 	}
-	g.noteCDexRequester(task, ids, env.Metadata.CorrelationID, legCDexTaskStatus)
+	requester, _ := requesterStatementFrom(ctx)
+	g.noteCDexRequester(task, requester.payerIDs, env.Metadata.CorrelationID, legCDexTaskStatus)
 	result := LegResult{Response: relay.Exact(up.body, up.contentType), AnswerStatus: up.status, AnswerHeaders: up.headers, ResponseSubjectForeign: true}
 	g.respondLeg(w, r, legCDexTaskRead.frame, legCDexTaskRead.op, legCDexTaskStatus, env.Metadata.CorrelationID,
 		result.Response, result.stated(), subjectPCI, payer, "", answerTok)

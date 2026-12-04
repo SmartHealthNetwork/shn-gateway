@@ -62,6 +62,65 @@ func readBundleRefs(bundleJSON []byte) bundleRefs {
 	return out
 }
 
+// readBundleEntries is readBundleRefs read entry by entry, by the request's
+// own reader: an entry that reader cannot read (unreadable) is passed over,
+// so the entries it can read still answer references, and unread holds each
+// one passed over, as written. An entry whose fullUrl is neither a string
+// nor null is read, its fullUrl as absent, as readBundleRefs reads it, and
+// is unread too: its fullUrl may be any (a possible twin of an entry a
+// reference's exact fullUrl names, fullURLTwins). An entry with no resource
+// holds nothing. The refs are not readable when the Bundle or its entry list
+// cannot be read.
+func readBundleEntries(bundleJSON []byte, unreadable func(json.RawMessage) bool) (refs bundleRefs, unread [][]byte) {
+	var b struct {
+		Entry json.RawMessage `json:"entry"`
+	}
+	if decodeMessage(bundleJSON, &b) != nil {
+		return bundleRefs{}, nil
+	}
+	var entries []json.RawMessage
+	if len(b.Entry) > 0 && string(b.Entry) != "null" && json.Unmarshal(b.Entry, &entries) != nil {
+		return bundleRefs{}, nil
+	}
+	refs.readable = true
+	for _, raw := range entries {
+		if unreadable(raw) {
+			unread = append(unread, raw)
+			continue
+		}
+		var e map[string]json.RawMessage
+		if decodeMessage(raw, &e) != nil {
+			unread = append(unread, raw)
+			continue
+		}
+		res := e["resource"]
+		if len(res) == 0 || string(res) == "null" {
+			continue
+		}
+		var head map[string]json.RawMessage
+		if decodeMessage(res, &head) != nil || !textOrAbsent(head["resourceType"]) {
+			unread = append(unread, raw)
+			continue
+		}
+		if !textOrAbsent(e["fullUrl"]) {
+			unread = append(unread, raw)
+		}
+		typ, id := jsonText(head["resourceType"]), jsonText(head["id"])
+		refs.entries = append(refs.entries, bundleRefEntry{jsonText(e["fullUrl"]), typ, id, res})
+	}
+	return refs, unread
+}
+
+// textOrAbsent reports whether raw is a JSON string, null or absent: a member
+// a reader reads as text, or as no value.
+func textOrAbsent(raw json.RawMessage) bool {
+	if len(raw) == 0 || string(raw) == "null" {
+		return true
+	}
+	var s string
+	return json.Unmarshal(raw, &s) == nil
+}
+
 // entryHead reads a resource's resourceType and id by their exact member
 // names ("" for one that is absent or not a string).
 func entryHead(res json.RawMessage) (typ, id string) {
@@ -270,10 +329,12 @@ func organizationMiss(res json.RawMessage, what string) string {
 }
 
 // pasRecipient routes a PAS request Bundle by its first Coverage's payor,
-// resolved among the Bundle's own entries (recipientForWith). When that payor
-// reads as no payer identifier, the refusal says why.
-func (g *Gateway) pasRecipient(body []byte) (string, shnsdk.PayerIdentifier, int, string, refusalReason) {
-	refs := readBundleRefs(body)
+// resolved among the Bundle's own entries (recipientForWith) as the
+// request's own reader reads them (unreadable): the Coverage it is routed by
+// is the one that reader reads first. When that payor reads as no payer
+// identifier, the refusal says why.
+func (g *Gateway) pasRecipient(body []byte, unreadable func(json.RawMessage) bool) (string, shnsdk.PayerIdentifier, int, string, refusalReason) {
+	refs, _ := readBundleEntries(body, unreadable)
 	coverage := refs.firstCoverage()
 	recipient, pid, status, msg, reason := g.recipientForWith(coverage, refs.resolver())
 	if msg == noPayerIdentifier {

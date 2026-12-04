@@ -861,6 +861,35 @@ func TestCRDIngressPublicModeRefusesAPrivateServer(t *testing.T) {
 	}
 }
 
+// An http fhirServer is refused at every level, none included, before the
+// gateway connects, in the default read mode (private: CDS_FHIR_SERVER_READ
+// unset) and in public mode alike: the read would send the EHR's token in the
+// clear. It runs at each line the gateway declares. CRD matrix row
+// CDSH-http-request_1-14.
+func TestCRDIngressRefusesAnHTTPServerAtEveryLevel(t *testing.T) {
+	for _, line := range []string{"2.0", "2.1", "2.2"} {
+		for _, mode := range []string{"", FHIRServerReadPublic} {
+			for _, level := range allLevels {
+				t.Run(line+"/mode="+mode+"/"+level.String(), func(t *testing.T) {
+					env := newInProcessExchange(t)
+					env.originator.cfg.DeclaredContractVersions = []string{"pa.crd@" + line, "pa.dtr@" + line, "pa.pas@" + line}
+					env.originator.cfg.SoR = newPrefetchSoR().sor()
+					env.originator.cfg.FHIRServerRead = mode
+					env.originator.cfg.ConformanceEnforcement = level
+					dialed := false
+					env.originator.cfg.fhirServerDialed = func(netip.AddrPort) { dialed = true }
+					rec := httptest.NewRecorder()
+					env.originator.handleCRDIngress(rec, crdIngressPost(fhirServerRequest("http://ehr.example/fhir")))
+					refusedBeforeTheNetwork(t, env, rec, http.StatusPreconditionFailed, fhirServerNotHTTPS)
+					if dialed {
+						t.Fatal("dialed an http fhirServer")
+					}
+				})
+			}
+		}
+	}
+}
+
 // A CRD request refused for no coverage to route by, however it came to have
 // none, is recorded as the provider gateway's routing refusal: the read off,
 // a fhirServer read that could not get it, the EHR's own null coverage, and

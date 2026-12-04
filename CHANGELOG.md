@@ -4,6 +4,288 @@ What each `shn-gateway` release changed, section by section, newest release
 first. Each release's notes are also published with it on GitHub. What the
 stability promise covers is in [`STABILITY.md`](STABILITY.md).
 
+## A topic Subscription's closed shape does not read its meta.profile, and carries a channel.payload left out whose content is stated (v1.18.0)
+
+- **Changed:** on the PAS topic's and the HRex Task topic's subscribe legs, the notifier's gateway holds a Subscription to its topic by its `criteria`, the topic's canonical, alone: its `meta.profile` is not read. A Subscription whose `meta.profile` names a topic's own Subscription profile alone (PAS 2.1.0's `profile-subscription`, which derives from R4's Subscription, as its example writes it), any other profile, or none reaches the notifier's system as sent, at every conformance level, the gateway adding no profile, and the notifier's own answer reaches the subscriber as sent. Before, a `meta.profile` that did not name the Backport Subscription profile was refused `403` on authority.
+- **Changed:** a Subscription that states no `channel.payload` value, which PAS 2.1.0 makes optional, its content stated on `_payload` (the Backport payload-content extension), is carried as sent. Before, it was refused `403` on authority.
+- **Changed:** the refusal of an extension outside the Backport IG's allowlist, still `403` on authority, says why: the network cannot tell whether an extension it does not know widens what the notifier's system sends, or to whom.
+- **Changed:** the refusal of a channel stating no payload and no content at all, still `403` on authority, says why: its notifications would carry no body, which names nothing the notification leg, scoped to the subject a notification names, can bind to a subject.
+- **Changed:** a `channel.type` carrying the Backport channel-type extension, which names a channel other than `rest-hook`, is refused `403` on authority saying why: the notifier's system would deliver on that channel around the network's notification address. Before, it was refused the same way as an extension outside the allowlist.
+- **Unchanged:** a `criteria` other than the topic's canonical, a payload stated as anything but `application/fhir+json`, a content outside the topic's, a channel stating no payload and no content at all, and a `modifierExtension` are refused `403` on authority.
+
+## The fhirServer read's startup line states the carry (v1.18.0)
+
+- **Fixed (provider, with the Da Vinci ingress on):** the line a gateway logs at startup for `CDS_FHIR_SERVER_READ=public` or `private` says that the Coverage, and up to five payor Organizations, are read through the request's `fhirServer` to choose the payer, and that the records the gateway chose the payer by are carried to the payer as `prefetch.coverage` (edit E-07). Earlier releases logged that nothing read is carried, which has not held since v0.61.0, and named no Organization read. Only the log line changes; the read and the carry are as before.
+
+## A facility's gateway refuses a federated query whose token names another custodian (v1.18.0)
+
+- **Added (facility):** your gateway refuses `403`, on per-leg authority and at every conformance level, a federated query whose token names a custodian other than your facility. The refusal is an OperationOutcome naming `authz token's custodian is not the recipient`, the Hub's own sentence for the same rule. Your gateway refuses it before it reads your system of record or asks the consent service, so nothing is disclosed. The Hub already routes such a token only to its custodian, so your gateway holds the same rule a second time. A token that names your facility, or names no custodian, is answered as before. Only a token the network mints can name a custodian, and the network mints none yet, so no exchange meets this refusal until it does.
+
+## A gateway declares the `custodian` token claim, and declares its capabilities again while it runs (v1.18.0)
+
+- **Added (every role):** with its capabilities (`PUT /register/{id}/capabilities`), your
+  gateway declares the token claims its SDK understands (`tokenClaims`), today `custodian`. The
+  network names a custodian in a token only for a pair whose gateways both declare it, and names
+  none yet, so nothing your gateway sends, answers, refuses or records changes until it does.
+- **Changed (every role):** a running gateway declares its capabilities again every 6 hours,
+  each wait moved by up to a tenth either way so a fleet does not renew in step. Before the
+  network names a custodian in any token, it will treat a declared token claim that is not
+  renewed as none. A renewal that fails is retried
+  until the next is due, then starts over; it is logged and never stops your gateway serving, and
+  `GET /health`'s `capability-declaration` check says where it stands. A `409` is now logged as
+  `gateway: capability declaration not applied, declaring again at the next renewal`, and the next
+  renewal declares again, where before the gateway did not resend it until its next start. A
+  `404` or `405` starts its tries over at each renewal, so it is logged a few times every 6
+  hours, where before it was logged once. Each renewal the registrar stores is recorded as the
+  network records any declaration (`redeclared`), so the audit views show one about every 6
+  hours for each running gateway.
+- **Rolling back:** a release from v1.1.0 to v1.17.x declares its capabilities at each start
+  without `tokenClaims`, so it clears the claim at its first start. A release before v1.1.0 never
+  declares: it stops renewing the claim, which the network will treat as none before it names
+  a custodian in any token. You do nothing in either case.
+
+## A participant's error answer keeps its ETag, Last-Modified and Retry-After (v1.18.0)
+
+- **Changed (every role, on every leg whose answer is relayed, at every conformance level):** a participant's own `4xx` or `5xx` answer reaches the requester's system with its `ETag`, `Last-Modified` and `Retry-After`, as its `2xx` has since v1.3.0, besides its status, media type and body. A payer's `429` or `503` now carries its back-off, so a provider can honour it as it would directly. Each value is carried as sent. One a message frame cannot carry is left out and named in the exchange record's `answerHeadersNotCarried`, and the answer goes through with the rest. Before, a non-`2xx` carried none of these headers.
+- **Unchanged:** a refusal your gateway writes itself states none of its participant's headers, and the network's own `503`s keep their own `Retry-After`: the Authorization Framework's on its limit, the Hub's when it has no room for a large envelope or has not yet read the network's membership, and a recipient's gateway's attested wait when it took no action. No other header of an answer is carried. A `WWW-Authenticate` challenge on a participant's `401` or `403` is about its gateway's own credential to its system, not the requester's, and names an address inside that system.
+- **Mixed releases:** the frame headers are already allowlisted, so a gateway from an earlier release reads such an answer and writes it without them. A gateway from v1.18.0 on that gets an error answer from an earlier one finds none to write.
+
+## A PAS Subscription may name another filter parameter beside its organization filter (v1.18.0)
+
+- **Changed:** a payer's gateway carries a parameter beside a PAS Subscription's organization filter to the payer's system as the provider wrote it, with a modifier, a comparator or a value list, at every PAS line and every conformance level, and the payer's own answer reaches the provider as sent. A Subscription's filters are a conjunction, so another parameter can only narrow what the payer sends. Before, any other parameter was refused `403` on authority.
+- **Changed:** a parameter the payer's system could read as the organization filter in place of the one the gateway checks counts as the organization filter: a name equal to `org-identifier`, `orgIdentifier` or `identifier` once case, hyphens and underscores are set aside, and any of these with a modifier or after a resource type. Beside the organization filter it names the filter twice, refused `403` on authority, nothing reaching the payer's system.
+- **Changed:** an organization filter listed for a resource other than `ClaimResponse`, the resource the PAS topic triggers on, is refused `403` on authority: it would not hold the notifications to the provider's own.
+- **Unchanged:** every value of the organization filter's list is held to the provider's attested identifiers, and a filter holding a percent sign, plus sign, backslash, space or control character anywhere stays refused `403` on authority before it is read, another parameter's value that needs an escape among them, and so does a modifier holding more than letters, digits and hyphens, such as a chain after a type modifier.
+
+## A PAS decision notification's receiver code is checked only when present (v1.18.0)
+
+- **Changed:** a payer's gateway holds a ClaimResponse's `applicationReceiverCode` to the provider only when the ClaimResponse names one. PAS 2.0.1 and 2.1.0 define no `extension-TransmissionIdentifiers`, and at 2.2.1 the receiver code is optional; a decision notification whose ClaimResponse names none reaches the provider's endpoint, at every PAS line and every conformance level. The notification address the payer's gateway minted for the one Subscription holds it to its subscriber. Before, such a notification was refused `403` on authority.
+- **Changed:** a notification whose content carries no ClaimResponse is refused `422` on authority, its patient unidentifiable: the `pas-subscription-notify` leg names the patient its ClaimResponse names, for its token and its Audit Plane record. Before, it was refused `403` on authority.
+- **Changed:** a ClaimResponse whose extensions, or its TransmissionIdentifiers extension's own, are not an array of objects is refused `403` on authority, its receiver unreadable: a lenient reader may still take a receiver from such a form. Before, an element that was not an object was passed over.
+- **Unchanged:** a receiver code naming an identifier the network does not attest for the provider, or one the gateway cannot read, is refused `403` on authority, and is checked before the patient.
+
+## A DTR round at the plain base is routed by the payer that issued its Questionnaire (v1.18.0)
+
+- **Added (provider's DTR ingress):** a `$next-question` round posted to the plain `/Questionnaire/$next-question` with no adaptive address the gateway issued is routed to the payer whose package carried its Questionnaire, so a DTR client configured with only the base it fetched its package from works. Each package answer the gateway carries records, for each Questionnaire and ValueSet in its bundle and the adaptive Questionnaire its QuestionnaireResponse contains, the canonical, the payer and the line: no questionnaire content and no patient value. The round is delivered at the payer's own DTR base. A record is kept 184 days from its last change; with `SHN_STORE_DATABASE_URL` it is shared by every replica and survives a restart (`gw_dtr_issuer`), and without it a restart empties it.
+- **Changed:** a round naming no address and no Questionnaire a package carried is still refused `422` as `routing`, now naming both: `a $next-question round names no payer: it carries no member, order or coverage to route by, no adaptive address this gateway issued, and no Questionnaire this gateway carried in a payer's package. Fetch the questionnaire package through this gateway and call the questionnaireAdaptive address it returns`.
+- **Added:** refusals of a round routed by its issuer, each recorded as `routing` at every level, with nothing sent:
+  - a Questionnaire two payers' packages carried, or two canonicals naming two payers: `422 the round's Questionnaire was carried in more than one payer's package, so it names no one payer: call the questionnaireAdaptive address the package returned`;
+  - a round naming more than 256 distinct Questionnaire canonicals, more than a package records, with none looked up: `422 the round names more than 256 Questionnaires, more than a questionnaire package records, so it names no one payer: call the questionnaireAdaptive address the package returned`;
+  - a recorded payer that is no longer a registered payer: `422 the payer whose package carried the round's Questionnaire is not a registered payer: fetch the questionnaire package again`;
+  - a payer whose gateway does not accept framed DTR operations: `502`, as the package route answers.
+  A record the gateway cannot read is `503`, the gateway's own unavailability: recorded as its own failure (outcome `other`), never as a refusal or as no payer.
+- **Added (metrics):** `StoreError` (`shn.gateway.store.errors`) counts `dtr-issuer`: the issuer record could not be written (the package answer is carried unchanged) or read (the round is answered `503`).
+
+## The gateway builds on shn-sdk v1.19.0 (v1.18.0)
+
+- **Changed:** the gateway pins shn-sdk v1.19.0.
+- **Changed (every role):** a token that names a custodian (`custodian`, shn-sdk v1.19.0's
+  `Token.Custodian`) is now carried as signed. Your gateway decodes the token it is minted into
+  the pinned SDK's `Token` and re-encodes it to carry it in an envelope, and it verifies the one a
+  leg brings by re-encoding it the same way. A release on an earlier SDK drops the field in either
+  step, so a token that names a custodian would fail its signature. The network does not mint one yet, and will name a custodian only for
+  a pair whose gateways both declare the `custodian` claim, so nothing your gateway sends,
+  answers, refuses or records changes until it does.
+- **Unchanged (every role):** shn-sdk v1.19.0's other changes are in code your gateway does not
+  call with them set: the declared token claims (your gateway declares none with this pin alone),
+  the route-bound assertion fields (`Method`, `Path`, which your gateway leaves unset, so its
+  assertions sign as before), and the `Responder`'s reading of a DTR `$next-question` round.
+
+## The validator image runs Tomcat 11.0.25 (v1.18.0)
+
+- **Fixed:** the validator image (`deploy/validator`) and the evaluation HAPI image
+  (`deploy/eval/hapi`) carry Tomcat 11.0.25 in place of the 11.0.22 the HAPI FHIR JPA server image
+  `v9.0.0-1` bundles. 11.0.25 fixes the seven advisories `tomcat-embed-core` 11.0.22 carries:
+  CVE-2026-55276, CVE-2026-65182, CVE-2026-65637, CVE-2026-65905 and CVE-2026-68525 (CRITICAL),
+  CVE-2026-53404 (HIGH) and CVE-2026-55956 (MEDIUM). The build replaces the WAR's `tomcat-embed-core`,
+  `tomcat-embed-el` and `tomcat-embed-websocket` with the unmodified 11.0.25 jars from Maven
+  Central, each checked against its pinned checksum, each in its predecessor's place in the archive,
+  so the order the server loads its jars in is unchanged, and names them in
+  `WEB-INF/classpath.idx`. Every other member of the WAR is unchanged, and `/app/backport-provenance.json` records an
+  identity of the replaced jars and one of the added jars.
+- **Unchanged:** the validator's behavior and its answers. Only Tomcat's patch release changes,
+  within the 11.0 line that Spring Boot 4.0.9 runs on.
+
+## A payer's system is told which provider the network authenticated as the sender of each PAS request (v1.18.0)
+
+- **Added (payer's gateway, on a provider's PAS request, at every conformance level, with no setting):** each call your gateway makes to your system within a provider's `$submit`, update, `$inquire` or Subscription to the PAS topic, the gateway's own read before an update, a delete or a `$status` included, and each read of your system of record within those legs (the member's lookup), carries `X-SHN-Requester: <provider participant id>; identifiers="<system>|<value> …"`: the provider the network authenticated as the request's sender, and the NPIs the network's registry attests for it (`http://hl7.org/fhir/sid/us-npi|<npi>`, space-separated; the `identifiers` part is left out when it attests none). It is the header a provider's system receives naming the payer on the CDex legs, in the same form. Your gateway sets it alone and never carries one from a caller. It changes no body: a system that ignores it receives what it received before, and nothing the network decides rests on it. Trust it on your gateway's own client alone: if your endpoint takes other clients, strip or ignore it from them. See `CONFIGURATION.md`, "Which provider sent it".
+- **Added (payer's gateway, PAS `$submit`, update and `$inquire`):** a request whose provider organization is not one the network attests for the sender is carried as sent, at every level, and raises the observer event `pas.requester-differs` (evolving tier), which carries no identifier. `Claim.provider` is resolved within the Bundle by `fullUrl`, or, written `#<id>`, to the resource of that id contained in the resource that makes the reference: an Organization's NPIs are compared, or, for a PractitionerRole, its `organization`'s, never its own identifiers. A provider, or an Organization it reaches, that cannot be read raises the event; a request that states no organization NPI to compare raises none, nor does one whose provider is named by an identifier alone, which is not resolved (the sender is never matched by an identifier's text). The X12 sender code is not compared. It is never refused.
+- **Changed (the PAS topic's subscribe leg):** each call names the provider in `X-SHN-Requester`. Before, the forward named the provider in no header. The filter is checked by your gateway, whatever your system does with the header.
+- **Changed (payer's gateway on the PAS legs, provider's gateway on the CDex attachment request, the payer's read of its Task and its Subscription to the HRex Task topic, at every conformance level):** a sender the network cannot state reaches nothing of your system. A sender your gateway's registry does not hold when the leg opens is answered `500 the gateway cannot name the request's sender to its participant's system: the sender left its registry after the request reached it; nothing was sent`, your gateway's own fault. A sender it holds in a role the leg does not take as its sender's is refused `403 the request's sender is not registered in a role that sends this request; nothing was sent`, recorded `authority`; that is reached only where your gateway's registry and the network's Authorization Framework disagree about the sender. Before, on the CDex legs, each was carried with an `X-SHN-Requester` naming the payer with no identifiers; on the PAS legs, a Subscription create or update was refused on its filter, and every other request was carried with no header.
+
+## A PAS Subscription's organization filter is named org-identifier or orgIdentifier (v1.18.0)
+
+- **Changed:** a payer's gateway takes `orgIdentifier`, the name the PAS topic's `canFilterBy` and the IG's example Subscriptions use, as the same organization filter as `org-identifier`, the PAS specification's name, at every PAS line and at every conformance level. Its values are held to the rule `org-identifier`'s are: each an identifier the network attests for the provider that sends the Subscription. The filter is carried to the payer's system as the provider wrote it, its name included, and the payer's own answer, a refusal of a name its system does not read among them, reaches the provider as sent. Before, `orgIdentifier` was refused `403` on authority.
+- **Changed:** a filter naming both `org-identifier` and `orgIdentifier` names the organization filter twice, and is refused `403` on authority, nothing reaching the payer's system.
+- **Unchanged:** `identifier`, the name PAS 2.0.1's narrative gives the filter, stays refused `403` on authority: the subscribe leg settles no IG line, so nothing in the message tells the gateway a Subscription is 2.0.1's.
+
+## The Hub's custodian refusals are recorded as the Hub's, on authority (v1.18.0)
+
+- **Changed (requesting gateway's exchange record):** the Hub refuses `403`, with `X-SHN-Delivered: no`, a consent-gated leg whose token names a custodian other than its recipient (`authz token's custodian is not the recipient`), one where an involved patient's token names a custodian the leg's token does not name (`an involved patient's authz token names another custodian`), and a token naming a custodian on a leg that is not consent-gated (`authz token names a custodian on a leg that is not consent-gated`). The exchange record now names each as the Hub's refusal, on `authority`, with the Hub's reason. Before, it recorded the exchange as `other`. The answer to your system is unchanged: `502 hub refused the exchange: <the Hub's reason>`. Only a token the network mints can name a custodian, and the network mints none yet, so no exchange meets these refusals until it does.
+
+## A direct bearer at the Da Vinci ingress names the URL it calls, and its jti is taken once (v1.18.0)
+
+- **Changed:** a registered client's self-signed JWT presented directly as the bearer (the CDS Hooks client JWT form) is admitted only when one `aud` entry is the URL called: the configured ingress base plus the request's path. Before, any URL at or under the base was taken, so a JWT minted for one route was a credential at every other route its registration covers. An `aud` of the base alone, of another route, or of a path above or below the one called is now refused `401`, on every route that admits a direct bearer (a provider's CDS Hooks, DTR, PAS, eligibility, federated query, CDex and Subscription routes, and a payer's CDex Task routes), at every conformance level. A percent-escape of a character that needs none names the same URL (`/Claim/%24submit` is `/Claim/$submit`); `%2F` names another.
+- **Changed:** the JWT's `jti` is single-use for its client: the gateway records it in the one-time-use record the token endpoint keeps for client assertions, for at least the JWT's whole life, and refuses the same `jti` again `401`, at the same route or another. A JWT refused `401` for any other reason spends nothing; one admitted and then refused `403` for its scope has spent its `jti`. A client mints one JWT per call, as the reference provider's CDS client does.
+- **Changed:** when the one-time-use record cannot be read or written, a direct bearer is answered `503` `ingress one-time-use record unavailable`, uncacheable, never `401`. The retry carries a fresh JWT. An issued bearer is unaffected: it does not consult the record, and keeps the `503` `ingress key store unavailable` when the key store is down.
+- **Added:** every `401` of a Da Vinci ingress route that takes a bearer (the CDS Hooks, DTR, PAS, eligibility, federated query, CDex and Subscription routes) carries the RFC 6750 challenge: `WWW-Authenticate: Bearer error="invalid_token"` when the caller presented a bearer, issued or direct, and `WWW-Authenticate: Bearer` when it presented none. The body is unchanged.
+
+## The validator image runs HAPI FHIR 9.0 (v1.18.0)
+
+- **Changed:** the validator image (`deploy/validator`) and the evaluation HAPI image
+  (`deploy/eval/hapi`) build on the HAPI FHIR JPA server image `v9.0.0-1`
+  (`hapiproject/hapi@sha256:08afec00897a5813b165ff2e8b03ca075986493518bd7a279b9f7c0b89de152f`): HAPI FHIR
+  9.0.0, FHIR core 6.10.3, Spring Framework 7.0.10, Spring Boot 4.0.9 and Tomcat 11.0.22, in place of
+  `v8.12.0-2` (HAPI FHIR 8.12.0, FHIR core 6.9.12, Spring Framework 6.2.19). The Spring Framework
+  move clears its `spring-webmvc` advisories CVE-2026-47884 and CVE-2026-47890, which no open-source
+  6.2 release fixes.
+- **Unchanged:** the explicit-profile and regex-guard changes the image makes to two classes of the
+  validator apply unchanged. Their rebuilt classes are byte-identical to those built from HAPI FHIR
+  8.12.0 (`ValidatorWrapper.class` `51c76b59…`, the regex classes `f4c175e9…`), and
+  the checks that pin what they change pass with the same results. The image's Java base, its user,
+  its working directory and its environment, the MCP server off included, are unchanged.
+- **Changed (what the validator reports):** a gateway that checks messages (`observe`, `structural`
+  or `strict`) records the validator's issues, and HAPI FHIR 9.0 reports some of them differently.
+  The verdicts the gateway reads from them do not change. What a participant may see change in
+  the recorded issues:
+  - a code from a code system the validator cannot check, such as X12 or CPT, comes as one
+    `UNKNOWN_CODESYSTEM` issue, in place of `Terminology_PassThrough_TX_Message` with a
+    `Terminology_TX_NoValid_1_CC` miss beside it under a required binding;
+  - a profile no-match summary that quotes an inner message quotes the new one;
+  - a US Core extensible-binding miss on a coding whose code system the validator cannot check is
+    no longer reported (it was a warning);
+  - a required code value outside its value set comes as `Terminology_TX_NoValid_16` alone,
+    without the terminology service's `Unknown code` verdict beside it;
+  - issue line and column positions;
+  - the JSON parser's wording inside a `HAPI-0450` refusal of a body that does not parse (the same
+    id and status).
+- **Changed (notices):** the image's third-party notices list the libraries of the HAPI FHIR 9.0 WAR.
+- **Upgrade note:** run the validator tag the gateway release's notes name, or a later one with a
+  gateway release that names it. HAPI FHIR 9.0 reports a code system it cannot check under another
+  message id, which a gateway that does not read that id as a terminology gap reads as
+  `structural`.
+
+## A validator on HAPI FHIR 9.0 reads a code system it cannot check as before (v1.18.0)
+
+- **Fixed:** a validator on HAPI FHIR 9.0 reports a code it cannot check, because it does not
+  hold the code system, under the message id `UNKNOWN_CODESYSTEM`, in the words HAPI FHIR 8 used
+  (`CodeSystem is unknown and can't be validated: <system> for '<system>#<code>'`). HAPI FHIR 8
+  passed the same verdict through as `Terminology_PassThrough_TX_Message`. The gateway now reads
+  both the same way: a terminology gap (`unchecked`), recorded and never refused at any
+  conformance level, as before. Licensed code systems that no IG package ships, such as X12 and
+  CPT, are reported this way.
+- **Unchanged:** the validator's own `UNKNOWN_CODESYSTEM` message ("A definition for CodeSystem …
+  could not be found") reads as it did, and a code the validator checked and did not find, or a
+  defect beside the gap, still refuses where it did. This is how the gateway reads a validator's
+  answer; no network rule changes.
+- **Upgrade note:** a gateway from an earlier release, checking against a validator on HAPI FHIR
+  9.0, reads those codes as `structural`: at `structural` or `strict` it would refuse a conformant
+  message that carries one. Pair a validator tag with the gateway release whose notes name it, or a
+  later one.
+
+## A DTR $next-question round and its answer are read under every name the DTR lines and SDC publish (v1.18.0)
+
+- **Fixed (provider's DTR ingress and payer's `$next-question`):** an adaptive round is read under each name the published operation gives its input, whatever the round's line: `in` and `questionnaire-response-in` (DTR 2.1.0's Parameters profile and OperationDefinition) and `questionnaire-response` (SDC 3.0.0, which DTR 2.0.1 uses, and DTR 2.2.0), or as a bare `QuestionnaireResponse` as before. Before, a round under `in` or `questionnaire-response-in` was refused `400 parse next-question input failed` at every level, recorded as `authority`.
+- **Fixed (payer's `$next-question` answer, and the rounds a provider's gateway drives itself):** the payer's answer is read as a bare `QuestionnaireResponse` or under `out` or `questionnaire-response-out` (DTR 2.1.0), `return` (SDC 3.0.0 and DTR 2.2.0) or `questionnaire-response` (the name the Da Vinci reference payer answers under). Before, only `questionnaire-response` was read. Any other answer was judged an answer the gateway could not read (`answer.shape`): recorded at `observe`, refused `502` at `structural` and `strict`, and never compared for its patient (`patient.answer`). The rounds a provider's gateway drives itself refused it `502` at every level. Whether a name fits the round's line is the validator's judgement, at the participant's level: a pair on different lines is carried as sent.
+- **Changed:** a round or an answer that carries its `QuestionnaireResponse` in more than one of those parameters can be read two ways. It is refused at every level on message integrity, as a repeated member name is:
+  - a round: `400 the round carries its QuestionnaireResponse in more than one parameter (in, questionnaire-response-in or questionnaire-response): it can be read two ways, so it is not read`, recorded as `integrity` (on the provider's ingress, with that reason). Before, the payer's gateway refused two `questionnaire-response` parameters `400 parse next-question input failed` as `authority`, and read a round under `in` beside `questionnaire-response` by the latter;
+  - an answer: `502 next-question response carries its QuestionnaireResponse in more than one parameter (out, questionnaire-response-out, return or questionnaire-response): it can be read two ways, so it is not carried`, recorded as `integrity` with the payer's answer `malformed`, at the payer's gateway. A provider's gateway driving a round itself refuses it `502 next-question response is not a questionnaire-response: …` with that reason, as it does an answer with a repeated member name. Before, the first `questionnaire-response` parameter was read.
+- **Changed:** the error a provider's gateway gives when it cannot read an answer to a round it drives itself names `no QuestionnaireResponse parameter`, `the answer's parameter is not a QuestionnaireResponse` or `the answer's QuestionnaireResponse carries no contained Questionnaire`, where before it named `questionnaire-response`.
+
+## The validator and evaluation images compile their build stages with Temurin 21.0.13.1+2 (v1.18.0)
+
+- **Changed:** the build-only stages run on `eclipse-temurin:21.0.13.1_2-jdk-jammy` at index
+  `sha256:d8f38a1b0dd10ea48bfdd161614157d29ef6154ca86371446dcd54cadcda8faf`, pinned by digest, in
+  place of `eclipse-temurin:21.0.11_10-jdk-jammy` at
+  `sha256:dbfd085220ae632a0830166e443747d1ee89e9038d92e3b48c3e5e9d8292b9a7`. They are the
+  validator image's backport compile and trust-store edit (`deploy/validator`), the evaluation
+  HAPI image's (`deploy/eval/hapi`), and the trust-store edit that
+  `deploy/validator/truststore/wrap-image.sh` applies to the evaluation kit's reference payer and
+  requester images (`deploy/eval/brpayer`, `deploy/eval/brprovider`). The backport builder admits
+  only the `21.0.13.1+2-LTS` compiler, at the platform children
+  `sha256:7b175f5978be1490586b15feee7e1ae02bf683435ff0d5ecad2f0449938ea604` (linux/amd64) and
+  `sha256:44a2a331382456047c7a13f948847fb434b6b00ac03f4dceb28362fa386855df` (linux/arm64).
+- **Unchanged by the compiler move:** the classes the backport compiles, byte for byte on both
+  platforms, for the same HAPI FHIR WAR. The WAR itself changes with the move to HAPI FHIR 9.0 (see
+  that entry), and `deploy/validator/backport/provenance.json` records its hashes. The
+  runtime bases and their Java runtimes do not change, and neither does what the validator checks.
+
+## A PAS request a gateway cannot read whole is refused on its network primitive on both sides, and an entry after the Claim is the request's own shape (v1.18.0)
+
+- **Changed (provider's PAS ingress and payer's PAS inbound):** a `Claim/$submit` Bundle that the gateway cannot read is refused at every level on the network primitive it refuses on, where before it recorded `other`. On the provider's ingress each refusal has its registered reason. The answer is unchanged unless noted.
+  - A body that is not one JSON document, not a `Bundle`, or whose `entry` is not a list, is recorded as `authority`: no Claim, so no patient, can be read.
+  - A body that repeats a member name, or names one in another case, is recorded as `integrity`.
+  - A body past the relay's carrying limits is refused `400 PAS request is past the relay's carrying limits: it …`, saying which limit, and recorded as `limit`. Before, it answered `parse claim bundle failed`.
+  - A Claim that names no patient is recorded as `authority`.
+- **Changed (both sides):** an entry that cannot be read is read in document order. One before the first Claim (an entry that is not an object, a resource that is not an object, or one that cannot be decoded) leaves the request's patient unread, and is refused at every level (`authority`). One after the first Claim is the request's own shape (`request.shape`): carried as sent at `none`, recorded and carried at `observe`, and refused `400 parse bundle entry failed` at `structural` and `strict` (`conformance`). Before, each was refused at every level. What cannot be read is passed over, never a stop: every entry after it is still read.
+- **Changed (provider's PAS ingress), what routes the request:** it is routed by its first Coverage's payor, so
+  - a Bundle with no Coverage is refused `400 PAS bundle carries no Coverage` at every level (`routing`), the text unchanged;
+  - an entry that cannot be read before the first Coverage that can, or in a bundle where no Coverage can be read, and could itself be a Coverage (its resource an object whose `resourceType` is `Coverage`, missing, or not a string), which may be that Coverage, is refused `400 PAS bundle's Coverage cannot be read: an entry that cannot be read may be the Coverage the request is routed by` at every level (`routing`), never told it carries no Coverage. One that cannot be a Coverage is read by its place, as any entry is;
+  - a payor named by reference, in a request part of which cannot be read, is refused `422 the coverage's payor cannot be resolved: …` at every level (`routing`) exactly as on the DTR ingress: unless every entry read that answers it does so by its exact `fullUrl`, and no entry that cannot be read is a possible twin of that entry (an object whose `fullUrl` is the same, or is neither a string nor null). The system of record is not asked.
+- **Changed (provider's PAS ingress), which leg the request takes:** the update leg is picked by the first Claim carrying `related[]`. An entry that cannot be read after the first Claim, and could itself be a Claim (its resource an object whose `resourceType` is `Claim`, missing, or not a string), may be that Claim: the request is refused `400 PAS bundle has an entry that cannot be read and may be a Claim: whether it amends a prior authorization cannot be read` at every level (`authority`). One that cannot be a Claim leaves the leg to the entries read, and is the request's own shape: a submit carrying one is routed as `pas-claim` below `structural`. The leg-pick read's own refusal is answered too: a first Claim whose `related[]` cannot be read is refused `400 parse update Claim entry failed` at every level (`authority`), where before it was carried as a submission whatever it amends. A Claim whose `fullUrl` is not text is read, as the subject read reads it: a `fullUrl` decides nothing about the leg.
+- **Changed (payer's PAS update leg):** an entry that cannot be read before the operative update Claim (the first Claim carrying `related[]`) leaves the prior authorization the amendment binds unread, and is refused `400 parse update bundle entry failed` at every level (`authority`), also after a Claim the submit's read takes as the request's. One after it is the request's own shape. An entry the subject read cannot read is unread to every PAS read, routing included, so the Coverage a request is routed by is the first one the subject read reads. An unreadable Claim after the operative update Claim is the request's own shape too. The update's Provenance rule, which matches its target against the supplemental QuestionnaireResponse's or DiagnosticReport's exact `fullUrl`, concludes nothing when an entry that could be that supplemental data cannot be read (a `fullUrl` that is not text, among others): its target is unknown, not absent. An update whose QuestionnaireResponse holds a value of the wrong type now picks the update leg at every level.
+- **Changed (both sides), a possible twin of the patient:** a Claim whose `patient` is a `urn:` reference names the one entry under that `fullUrl`. An entry whose `fullUrl` is neither a string nor null, of any type, may carry that `fullUrl` too, so the reference names no single Patient: the request is refused `400 cannot identify the patient: Claim.patient names a fullUrl that an entry whose fullUrl cannot be read may carry too` at every level (`authority`), nothing sent. Before, `pas-claim` and the provider's ingress bound the patient and carried the request, and `pas-claim-update` refused it as unreadable. The inquiry still refuses it as unreadable, before its patient is read. The involved-patient read takes such a patient as unknown, never as the request's own. The opt-in patient check compares such a URN on another resource as written: `patient.mixed`, recorded from observe, refused only at strict. The reads that decide a PAS request's leg, its patient and its route read an entry's members by their exact names, so a member named in another case (`FullUrl`) is no `fullUrl` to any of them.
+- **Changed (both sides), the order of network rules:** where two refuse one request, the first met in reading order records. On the provider's ingress the leg pick's could-be-a-Claim rule (`authority`) comes first, then the request's base checks, then the subject read's: entry by entry, an entry that cannot be read before the first Claim (`authority`, whatever it could be); then a Claim that names no patient (`authority`); then an unread entry that could be the Coverage, then no Coverage (`routing`); then the patient's binding, an ambiguous or memberless patient among them (`authority`). After it come the leg-pick read's own refusal, then routing by the payor.
+- **Changed (both sides), precedence:** a network rule this gateway decides before the request is sealed and sent decides before an opt-in check. The request's own shape and patient consistency (`patient.mixed`), and a member not held where known members are required, wait for the network rules to judge the request: authentication of the subject, routing (on the provider's ingress, the line the request is carried at included, where `REQUIRE_SHARED_LINE` requires a shared one), the leg's authority. A request one of the network rules decided before it is sealed and sent refuses is refused on that rule at every level; the first opt-in refusal held answers only a request none of those refuses, before anything is sent. On the provider's ingress, the recipient's key, the envelope's size and the Authorization Framework's decision on the leg are judged after them, as the request is sealed and sent, and the Hub decides once it is sent. The QR attestation check (`qr.attestation`, refused at `strict`) is not held: on the payer's side it is judged after the checks every inbound leg makes (the Hub's assertion, the envelope and the leg's token) and before the PAS request's own network rules (its read and the patient's binding), and on the provider's ingress, where nothing else is held, before the line the request is carried at. An entry the request's subject read cannot read, after the first Claim, is held first, before every other opt-in check: the request's shape is that entry, answered `400 parse bundle entry failed` at `structural` and `strict`, never a missing order or Coverage the entry may be, and at `strict` it answers before another patient named (`403 inconsistent patient`). The other opt-in checks are held in a fixed order after it; on the payer's update leg, an entry only the update's own read leaves unread (a QuestionnaireResponse or DiagnosticReport whose `fullUrl` is not text, after the operative update Claim) is held after them, as `400 parse update bundle entry failed`.
+- **Changed (provider's DTR ingress), recorded only:** a request carrying no coverage, for which the system of record supplies no one payer, is now recorded as `routing` with its registered reason, where before it recorded `other`: a member the system names no patient for, no Coverage held, a system that cannot search for one, and Coverages that name more than one payer. A system that is unavailable, or answers unreadably or out of bounds, is its own failure, recorded as before. The answers are unchanged.
+
+## The gateway builds on shn-sdk v1.18.0 (v1.18.0)
+
+- **Changed:** the gateway pins shn-sdk v1.18.0.
+- **Unchanged (every role):** nothing your gateway sends, answers, refuses or records changes with
+  the pin:
+  - Your gateway's capability declaration and its consent check now send through a copy of their
+    client that follows no redirect. Your gateway already gives both a client that refuses every
+    redirect (from shn-gateway v1.10.0), so a redirect fails as before, with the same error.
+  - The capability declaration signs at the identity's clock, which your gateway leaves unset: it
+    signs at the wall clock, as before.
+  - shn-sdk v1.18.0's other changes (a holder's renewal, the redirect rule in the SDK's token
+    request and prior-authorization sends, the `Responder`'s reading of a PAS `Claim.patient`, and
+    the `shn` CLI) are in code your gateway does not call.
+
+## A DTR request a gateway cannot read whole is refused on its network primitive on the provider's ingress and the payer's $next-question, and an operation the payer does not serve is routing (v1.18.0)
+
+- **Changed (provider's DTR ingress):** a `$questionnaire-package` request from the EHR that the gateway cannot read is refused at every level on the network primitive it refuses on, where before it recorded `other`, each with its registered reason. The answer is unchanged unless noted.
+  - A body that is not one JSON document, or not a `Parameters`, or whose top-level parameter list it cannot read, is recorded as `authority`.
+  - A body that repeats a member name is recorded as `integrity`.
+  - A body past the relay's carrying limits is refused `400 questionnaire-package request is past the relay's carrying limits: it …`, saying which limit, and recorded as `limit`. Before, it answered `parse questionnaire-package parameters failed`.
+  - A coverage parameter that carries no resource, or whose resource is not a Coverage, is recorded as `routing`: the Coverage names the payer the request is addressed to. These are judged before any order or nested parameter. A coverage resource that is not an object now answers `questionnaire-package coverage parameter is not a Coverage`, where before it answered `parse questionnaire-package parameters failed`.
+  - A request that names no patient: `422 cannot bind the request to a patient` is now recorded as `authority`, and `403 … names no patient` (already `authority`) now carries its reason.
+- **Changed (provider's DTR ingress):** an order resource that is not an object is refused at every level, recorded as `authority`, only before the patient is bound, that is, when no coverage names it and no earlier order does. After that, it is the request's own shape (`request.shape`). So is a nested `part` that is not a list, or an element of one that is not an object: nested parameters never decide the patient. Such a request is carried as sent at `none`, recorded and carried at `observe`, and refused `400` at `structural` and `strict` (`conformance`). Before, each was refused at every level. What cannot be read is passed over, never a stop: every resource after it is still read, so the payer is looked up among all of them and the patient fence judges all of them. A payor Organization reference of any coverage (the EHR's or one the system of record supplies, whether or not the payor carries an identifier too; not a contained `#id` reference, nor a payor stating another type) in a request part of which could not be read is refused `422 the coverage's payor cannot be resolved: part of the request cannot be read, and the payor Organization may be in it` at every level (`routing`) when the request's readable resources do not resolve it, or when it is written relative (`Organization/id`), which an Organization of that id in the unread part would answer too, adding its identifiers to the payer's lookup. One resolved by its Bundle entry's exact `fullUrl` is routed as before, unless what could not be read holds a possible twin of that entry (an object whose `fullUrl` is the same, or is neither a string nor null): that is refused too. The entries of a carried Bundle that are read are never twins of the entry they are: only those it cannot read are. A resource that is not an object (a string or a list), and a carried Bundle whose entries cannot be read whole (an entry that is not an object or null, an entry whose resource is neither an object nor null, an entry whose `fullUrl` is neither a string nor null, or an `entry` that is not a list or is named in another case), count as unread for this rule alone. The patient fence still judges them as before, and they are never the request's own shape. The payor may be in such a part, so the system of record is not asked: it could address a payer the request contradicts. A routing rule decides before an opt-in check: every opt-in check is held behind the routing rules, so a request this rule, or any other routing rule, refuses is refused on `routing` at every level. That holds also where an opt-in check would refuse it: its unread part (`request.shape`), a patient id that is not a FHIR id (`request.shape`), an order naming no patient or another patient named, or the patient fence (`patient.mixed`), each at `structural` or `strict`, and a member the system of record does not hold where known members are required. Those checks refuse only a request none of the routing rules refuses, before anything is sent; the first one met, in the order the request is read, is the one answered. The rules on this gateway's own edits (the fill fence, signed content) are judged after them, and the recipient's key, the envelope's size and the leg's authorization as the request is sealed and sent, and what the Hub decides once it is sent. Under enrichment the patient's Patient record is now read and appended only once every routing rule has judged the request, so none is read for a request a routing rule refuses, and a failure to read it refuses at `strict` only a request the routing rules pass. The held refusal is answered before anything is sealed or sent; the gateway's checks of what it sends come after it. The record appended, and the request sent, are unchanged.
+- **Changed (payer's `$next-question`):** input the payer's gateway cannot read is refused at every level, recorded as `authority`, or as `integrity` when it repeats a member name. Input past the relay's carrying limits is refused `400 next-question request is past the relay's carrying limits: it …` (`limit`). Before, all of these recorded `other`.
+- **Changed (payer's DTR inbound):** a request frame that names no operation, or one the payer's DTR leg does not serve, is recorded as `routing`. The answer is unchanged.
+
+## A DTR questionnaire-package request the payer's gateway cannot read whole is refused on its network primitive, and carried where only its own shape is unread (v1.18.0)
+
+- **Changed:** a payer's gateway records each refusal of a `$questionnaire-package` request it cannot read on the network primitive it refuses on, where before it recorded `other`. A body that is not one JSON document, or not a `Parameters`, is recorded as `authority`, and one that repeats a member name as `integrity`. The answer to both is unchanged.
+- **Changed:** a body past the relay's carrying limits is refused `400` at every level, saying which limit it passed (`questionnaire-package request nests deeper than 64 levels`, or `… holds more than 1,000,000 JSON tokens`), and recorded as `limit`. Before, it was answered `parse questionnaire-package parameters failed`.
+- **Changed:** some shapes stop the gateway's read of the request: a parameter or `part` list that is not a list, an element of one that is not an object, a resource or coverage resource that is not an object, and a `Bundle` whose `entry` is not a list of objects. Before, each but the `Bundle` was refused at every level, recorded as `other` (the `Bundle` is fixed below). Now:
+  - met before a coverage binds the request's patient, the request is refused at every level, recorded as `authority`, with the first problem in document order: a coverage past the stop could name another patient;
+  - met after a coverage binds the patient, it is the request's own shape (`request.shape`): carried as sent at `none`, recorded and carried at `observe`, and refused `400` at `structural` and `strict`, recorded as `conformance`.
+- **Fixed:** a `Bundle` whose `entry` is not a list, or holds an element that is not an object, was read as naming no one and carried unexamined, even at `strict`. It is now one of the shapes above.
+- **Fixed:** a `coverage` parameter inside a nested `Parameters` was taken as the request's coverage, so it could choose the patient the request was bound to. Only a top-level `coverage` parameter is the request's now; a nested one's patient is another patient the request names (`patient.mixed`, refused at `strict`). The input profile's coverage cardinality and shape constrain the request's top-level parameters only, so a nested `coverage` parameter that is not a Coverage, or a Coverage with no beneficiary, is carried at every level and records nothing, where before it was the request's own shape, refused at `structural` and `strict`.
+- **Changed:** a `Parameters` with no `parameter`, at the root or nested, is read as empty, since FHIR allows none. Nested, the request is carried. At the root, the request names no coverage and no patient, and is refused `400 questionnaire-package request has no coverage` (`authority`), where before it was `parse questionnaire-package parameters failed`.
+
+## The validator and evaluation images run on a distroless Java base with Debian 13's C library and FreeType updates (v1.18.0)
+
+- **Changed:** the validator image (`deploy/validator`) and the evaluation HAPI image
+  (`deploy/eval/hapi`) run on `gcr.io/distroless/java21-debian13:nonroot` at index
+  `sha256:128bd878463537eef7771b50fecf68faace9089f654a2d233f1c4f344e6817d9`, pinned by digest, in
+  place of `sha256:e331c420616bf4771ac477c1c5b6cfc92de3d07a7d59bb15235bf2a7955ae881`. The new base
+  carries Debian 13's security updates to the C library (`libc6` and `libc-bin` 2.41-12+deb13u5,
+  from 2.41-12+deb13u4) and to FreeType (`libfreetype6` 2.13.3+dfsg-1+deb13u2, from
+  2.13.3+dfsg-1+deb13u1).
+- **Changed (linux/arm64 builds):** the base's Java runtime moves from Temurin 21.0.13+9 to
+  Temurin 21.0.13.1+2, the build linux/amd64 already ran.
+- **Unchanged:** the Java runtime on linux/amd64, Temurin 21.0.13.1+2, and the base's Java trust
+  store on both platforms, the same file byte for byte, so after the build removes the eMudhra
+  emSign roots both images trust the same roots as before. What the validator checks does not
+  change.
+- **Unchanged:** a validator or evaluation image built from a release before v1.18.0, or a
+  validator tag published before it, keeps its own base: rebuild it from v1.18.0, or move to a
+  validator tag published from it. The install bundle builds its validator from source, so
+  rebuilding the bundle at v1.18.0 moves it to the new base.
+
 ## Your gateway signs a summary of each involved list it sends, for a network whose Hub reads one (v1.17.0)
 
 - **Added (every role, on each leg that takes the involved list, at every conformance level):**
@@ -287,6 +569,11 @@ stability promise covers is in [`STABILITY.md`](STABILITY.md).
   `ErrCDexRequestKey`, `MaxCDexTrackingBytes`, `CDexRequestRetention`,
   `CDexRequestUnpairedEvent`, the `CDexUnpaired…` reasons and `CDexUnpairedReasons`; in
   `pa/cdextask`, `Task.Tracking`, `CDexTempCodes` and `IdentifierTrackingID`.
+- **Erratum (from v1.18.0):** where this section says a Task whose subject Patient has neither
+  fact, it means one whose subject Patient does not have both: a subject Patient that lacks its
+  birth date, its family name or both is not identified by them, and a Task whose subject Patient
+  so lacks either, and that carries another Patient for the member with both and another person
+  under the member's number, is refused as this section says.
 
 ## A member the system of record does not hold is identified from the request's own subject Patient (v1.17.0)
 
@@ -327,6 +614,10 @@ stability promise covers is in [`STABILITY.md`](STABILITY.md).
   own patient-consistency check refuses such a request first, it is refused as before, except on
   the requester's CRD gateway, which refuses it with this text where earlier releases answered
   `403 inconsistent patient reference in ingress payload`.
+- **Erratum (from v1.18.0):** where this section says a subject Patient that has neither fact,
+  or that has no birth date and family name, it means one that does not have both: a subject
+  Patient that lacks its birth date, its family name or both is not identified by them. Each
+  refusal and count this section describes for such a Patient applies when it lacks either.
 
 ## Every leg's patient reference is read by FHIR's reference forms (v1.17.0)
 
@@ -486,6 +777,15 @@ stability promise covers is in [`STABILITY.md`](STABILITY.md).
   README how to run the payer self-test: the variables each needs (`SHN_KIT_EVAL_LIVE=1`, a
   `--role provider` registration bundle, and for the self-test your payer's holder id), and that
   your payer must be running and publicly reachable.
+- **Erratum (from v1.18.0):** v1.17.0 also moves the validator images and the evaluation
+  bundle's HAPI image (`deploy/validator/Dockerfile`, `deploy/eval/hapi/Dockerfile`) to the
+  distroless Java 21 index
+  `gcr.io/distroless/java21-debian13:nonroot@sha256:e331c420616bf4771ac477c1c5b6cfc92de3d07a7d59bb15235bf2a7955ae881`,
+  in place of `sha256:b22857e939bd95abd69d9d747f0421a274f9f70855ecfc335f7d97f6eeef578d`. Its
+  linux/amd64 image carries Temurin 21.0.13.1+2, with CVE-2026-114938 (an out-of-bounds write in
+  HotSpot's Base64 intrinsic on x86-64) fixed. The validator images published with v1.17.0
+  are `2.0-0931da2dd634`, `2.1-0931da2dd634` and `2.2-0931da2dd634`; rebuild the evaluation
+  bundle's HAPI image.
 
 ## A module ingress client registered for a Subscription scope refuses to start (v1.16.0)
 

@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
 
-/** Runs on the original or the replacement classes: the 6.9.12 guard times out at a spent limit, 7.0.3's does not. */
+/** Runs on the original or the replacement classes: the 6.10.3 guard times out at a spent limit, 7.0.3's does not. */
 public final class RegexBackportTest {
     private static final int CALLS = 1000;
     private static final long RUNAWAY_CEILING_MILLIS = 60_000;

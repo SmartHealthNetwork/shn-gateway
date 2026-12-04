@@ -631,58 +631,66 @@ const x12ServiceType = "https://codesystem.x12.org/005010/1365"
 // checked and did not find: invalid. Nothing is certified.
 func TestCertificationRecordsWhatRealLanesAnswer(t *testing.T) {
 	t.Parallel()
-	validators := map[string]shnsdk.Validator{}
-	for _, line := range []string{"2.0", "2.1", "2.2"} {
-		rec := certifyRecording(t, "lane-"+line+"-certify-collect")
-		if line != "2.0" {
-			// At 2.1 and 2.2 the collector reads a request bundle per entry;
-			// the recordings' whole-bundle answers there are the classifier
-			// rows' data (TestCertificationTerminologyUnavailableIsOnlyTerminology,
-			// TestCertificationClaimExceptionScope), not asked here.
-			rec.Subset()
-		}
-		v := NewCertificationOperationValidator(rec.Server().URL + "/fhir")
-		t.Cleanup(v.Client.CloseIdleConnections)
-		validators[line] = v
-	}
-	g := certificationGatewayByLine(t, validators, nil)
-	payloads := map[string][]byte{"literal": literalClaim, "sentinel": sentinelClaim}
-	for _, line := range []string{"2.0", "2.1", "2.2"} {
-		body, _, ok := lanequalify.CertificationRow(line)
-		if !ok {
-			t.Fatalf("no certification row for %s", line)
-		}
-		payloads["bundle-"+line] = body
-	}
-	want := map[string]map[string]string{
-		"literal":    {"2.0": "invalid", "2.1": "invalid", "2.2": "invalid"},
-		"sentinel":   {"2.0": "invalid", "2.1": "invalid", "2.2": "invalid"},
-		"bundle-2.0": {"2.0": "unavailable", "2.1": "invalid", "2.2": "invalid"},
-		"bundle-2.1": {"2.0": "unavailable", "2.1": "unavailable", "2.2": "invalid"},
-		"bundle-2.2": {"2.0": "invalid", "2.1": "invalid", "2.2": "unavailable"},
-	}
-	for _, name := range []string{"literal", "sentinel", "bundle-2.0", "bundle-2.1", "bundle-2.2"} {
-		certificationSubmitPayload(g, name, payloads[name])
-	}
-	certificationFlush(t, g)
-	records := g.CertificationEvidenceForTest()
-	if len(records) != len(payloads) {
-		t.Fatalf("records=%d want %d", len(records), len(payloads))
-	}
-	for _, e := range records {
-		if len(e.Verdicts) != 3 || len(e.Certified) != 0 || e.SourceLine != "" {
-			t.Fatalf("%s: %+v, want three verdicts and nothing certified", e.CorrelationID, e)
-		}
-		for _, v := range e.Verdicts {
-			state := want[e.CorrelationID][v.Line]
-			reason := ""
-			if state == "unavailable" {
-				reason = "terminology unavailable: " + x12ServiceType
+	// The same answers' verdicts from each engine the lanes have run: HAPI 8.12's
+	// recordings, and HAPI 9.0's of the same payloads (-hapi9), which report a
+	// code system the lane cannot check under another id.
+	for _, engine := range []struct{ name, suffix string }{{"hapi-8.12", ""}, {"hapi-9.0", "-hapi9"}} {
+		t.Run(engine.name, func(t *testing.T) {
+			t.Parallel()
+			validators := map[string]shnsdk.Validator{}
+			for _, line := range []string{"2.0", "2.1", "2.2"} {
+				rec := certifyRecording(t, "lane-"+line+"-certify-collect"+engine.suffix)
+				if line != "2.0" {
+					// At 2.1 and 2.2 the collector reads a request bundle per entry;
+					// the recordings' whole-bundle answers there are the classifier
+					// rows' data (TestCertificationTerminologyUnavailableIsOnlyTerminology,
+					// TestCertificationClaimExceptionScope), not asked here.
+					rec.Subset()
+				}
+				v := NewCertificationOperationValidator(rec.Server().URL + "/fhir")
+				t.Cleanup(v.Client.CloseIdleConnections)
+				validators[line] = v
 			}
-			if v.State != state || v.Valid || v.Error != reason || len(v.Issues) != 1 || !strings.HasPrefix(v.Issues[0], "validator issues count=") {
-				t.Fatalf("%s at %s: verdict %+v, want %s %q with the lane's issues as metadata", e.CorrelationID, v.Line, v, state, reason)
+			g := certificationGatewayByLine(t, validators, nil)
+			payloads := map[string][]byte{"literal": literalClaim, "sentinel": sentinelClaim}
+			for _, line := range []string{"2.0", "2.1", "2.2"} {
+				body, _, ok := lanequalify.CertificationRow(line)
+				if !ok {
+					t.Fatalf("no certification row for %s", line)
+				}
+				payloads["bundle-"+line] = body
 			}
-		}
+			want := map[string]map[string]string{
+				"literal":    {"2.0": "invalid", "2.1": "invalid", "2.2": "invalid"},
+				"sentinel":   {"2.0": "invalid", "2.1": "invalid", "2.2": "invalid"},
+				"bundle-2.0": {"2.0": "unavailable", "2.1": "invalid", "2.2": "invalid"},
+				"bundle-2.1": {"2.0": "unavailable", "2.1": "unavailable", "2.2": "invalid"},
+				"bundle-2.2": {"2.0": "invalid", "2.1": "invalid", "2.2": "unavailable"},
+			}
+			for _, name := range []string{"literal", "sentinel", "bundle-2.0", "bundle-2.1", "bundle-2.2"} {
+				certificationSubmitPayload(g, name, payloads[name])
+			}
+			certificationFlush(t, g)
+			records := g.CertificationEvidenceForTest()
+			if len(records) != len(payloads) {
+				t.Fatalf("records=%d want %d", len(records), len(payloads))
+			}
+			for _, e := range records {
+				if len(e.Verdicts) != 3 || len(e.Certified) != 0 || e.SourceLine != "" {
+					t.Fatalf("%s: %+v, want three verdicts and nothing certified", e.CorrelationID, e)
+				}
+				for _, v := range e.Verdicts {
+					state := want[e.CorrelationID][v.Line]
+					reason := ""
+					if state == "unavailable" {
+						reason = "terminology unavailable: " + x12ServiceType
+					}
+					if v.State != state || v.Valid || v.Error != reason || len(v.Issues) != 1 || !strings.HasPrefix(v.Issues[0], "validator issues count=") {
+						t.Fatalf("%s at %s: verdict %+v, want %s %q with the lane's issues as metadata", e.CorrelationID, v.Line, v, state, reason)
+					}
+				}
+			}
+		})
 	}
 }
 

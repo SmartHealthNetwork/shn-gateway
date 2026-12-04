@@ -405,10 +405,11 @@ The classes are:
   paths, notification route and size limits),
   owned by `PA workstream`, which are evolving while its CRD, DTR
   and PAS items are full.
-- `module 1` (building messages on a participant's behalf), `module 2`
-  (bridging and translating between IG lines), `module 3` (opt-in conformance
-  checks): an opt-in module's surface, in effect only where the participant
-  turns that module on.
+- `module 1` (building messages on a participant's behalf) and `module 2`
+  (bridging and translating between IG lines): not offered to participants.
+  Their surface remains in the gateway for SHN's own test use only.
+- `module 3` (opt-in conformance checks): an opt-in module's surface, in
+  effect only where the participant turns that module on.
 - `monitoring`: the gateway's monitoring surface: the OpenTelemetry export
   settings, the checks that report on them, the OpenTelemetry instruments and
   their attributes, the metrics and access line fields added with them, the
@@ -443,8 +444,8 @@ own section states; one carries it for an item of an evolving class.
 | `PA workstream` | full | Full from v1.0.0: CRD, DTR and PAS pass-through and routing. |
 | `PA workstream, evolving` | evolving | Eligibility graduates when the responder default ships (a request is carried to the payer's own endpoint unless the payer declares that its system cannot answer it) and a partner payer's own endpoint answers it. Patient-authored DTR graduates when a participant other than SHN's PHG answers it. CDex documentation exchange graduates once it has shipped and partners use it. |
 | `FQS workstream` | evolving | Graduates when the CDex carry path ships and a partner facility answers through it. |
-| `module 1` | evolving | Graduates when module 1 sends what it builds through the gateway's own ingress and a partner declares it (`ORIGINATION_PROFILE`) in production. |
-| `module 2` | evolving | Graduates when a certified translation for a pair of IG lines is in partner use. |
+| `module 1` | evolving | Not offered to participants; for SHN's own test use only. It has no path to graduate. |
+| `module 2` | evolving | Not offered to participants; for SHN's own test use only. It has no path to graduate. |
 | `module 3` | evolving | Graduates when the rule set of `structural` and `strict` is frozen and a partner runs one of them in production. |
 | `monitoring` | evolving | Graduates in a minor release that declares it. |
 | `test tooling` | outside | Outside the promise; does not graduate. |
@@ -684,9 +685,9 @@ export (the gateway's table of these settings is `noEffectSettings` in
 
 **Breaking in v1.0.0.**
 
-- `ORIGINATION_PROFILE` is the participant's declaration that its own system
-  cannot speak Da Vinci, so its gateway runs module 1 (the `/scenario/*`
-  origination API) for it. Unset, module 1 is off on every role: the gateway
+- `ORIGINATION_PROFILE` turns on the gateway's `/scenario/*` origination API,
+  a test and onboarding tool: it is not offered as a way to build messages for
+  a participant's own system. Unset, module 1 is off on every role: the gateway
   serves its ingress and relays, mounts no `/scenario` route (each answers
   `404`), and needs no module 1 setting. Before v1.0.0, unset meant `demo` for
   `ROLE=provider`.
@@ -920,8 +921,8 @@ carried by default.**
   evidence (Observational source certification, below). A single-line
   contract's line (`pa.pdex@2.1`) still rides the canonical validator, as it
   does with default lanes.
-- SHN Cloud sets `FHIR_DEFAULT_VALIDATOR_LANES=none` for hosted gateways on
-  v0.55.0 or later. It is not a tenant setting. A self-hosted gateway that
+- SHN sets `FHIR_DEFAULT_VALIDATOR_LANES=none` for the gateways it runs for its
+  own testing on v0.55.0 or later. It is not a tenant setting. A self-hosted gateway that
   leaves it unset keeps the default lanes.
 - **Failed probes name their cause.** The `validator_qualification` and
   `certification_lane_qualification` log lines now carry the `host` they dial,
@@ -2492,6 +2493,7 @@ value of the third or the fourth table.
 | `cdex.owner-differs` | PA workstream, evolving | PA workstream |
 | `pas.payer-differs` | PA workstream, evolving | PA workstream |
 | `pas.payer-unresolved` | PA workstream, evolving | PA workstream |
+| `pas.requester-differs` | PA workstream, evolving | PA workstream |
 | `dtr.adaptive-address-carried` | PA workstream | PA workstream |
 | `crd.embedded.validated` | module 3 | module 3 |
 | `prefetch.obtained` | PA workstream | PA workstream |
@@ -3410,7 +3412,7 @@ for `linux/amd64` and `linux/arm64`, each image with an attested SPDX SBOM;
 before it, one `linux/amd64` image. Images are signed keyless with cosign;
 [`README.md`](README.md) gives the certificate identity and OIDC issuer to
 verify a signature with. The `vX.Y.Z-rN` tags are
-SHN Cloud's own copies for hosted gateways.
+SHN's own copies for the gateways it runs for its own testing.
 
 `/gateway -version` prints the build's version and where it came from (`v1.0.0 stamp`, or
 `v0.0.0-unstamped unstamped` for a build that states none) and exits 0. From v1.16.0,
@@ -3444,8 +3446,8 @@ with an empty environment.
 
 The `shn` CLI is published with `shn-sdk`, so its versions are `shn-sdk`'s. From
 `shn-sdk` v1.0.0 the promise covers the commands a participant onboards with:
-`keygen`, `register`, `login`, `clients`, `revoke`, `rotate` and `doctor`, and
-`shn` run with no command, an unknown command or `help`. For each of them it
+`keygen`, `register`, `login`, `clients`, `revoke`, `rotate`, `doctor` and,
+from `shn-sdk` v1.18.0, `renew`, and `shn` run with no command, an unknown command or `help`. For each of them it
 covers the command's name, its flags, its exit codes and the files `keygen` and
 `register` write. `gateway stats` is in the evolving `monitoring` class, as
 described below. What a command prints is outside the promise.
@@ -3486,6 +3488,7 @@ holds.
 | `shn clients` | core | core |
 | `shn revoke` | core | core |
 | `shn rotate` | core | core |
+| `shn renew` | core | core |
 | `shn doctor` | core | core |
 | `shn eligibility` | test tooling | test tooling |
 | `shn priorauth` | test tooling | test tooling |
@@ -3538,6 +3541,8 @@ not know `--portal` and exits 2 as for any unknown flag.
 | `shn rotate --out` | core | core |
 | `shn rotate --registrar` | core | core |
 | `shn rotate --request-frames` | core | core |
+| `shn renew --out` | core | core |
+| `shn renew --registrar` | core | core |
 | `shn doctor --discovery` | core | core |
 | `shn doctor --id` | core | core |
 | `shn doctor --keys` | core | core |
@@ -3597,14 +3602,18 @@ not know `--portal` and exits 2 as for any unknown flag.
 | `shn gateway stats --url` | monitoring | core |
 | `shn gateway stats --window` | monitoring | core |
 
-`revoke` takes the id of the client to revoke, and `rotate` the id of the holder
-whose keys it rotates, as its first argument, before the flags.
+`revoke` takes the id of the client to revoke, `rotate` the id of the holder
+whose keys it rotates, and `renew` the id of the holder whose registration it
+renews, as its first argument, before the flags.
 
 Exit code 0 is success. For `keygen`, `register`, `login`, `clients`, `revoke`
 and `rotate`, 1 is a failure and 2 a usage error: a flag unknown, missing or
 malformed, or the id argument missing. From `shn-sdk` v1.12.0, `rotate` exits 3
 when the registrar accepted the new keys and they are written, but the replaced
-signing key could not be kept in the `predecessor` subdirectory. `doctor`'s codes name the phase that
+signing key could not be kept in the `predecessor` subdirectory. `renew` exits 0
+when the registrar renewed the registration, 1 when the registrar refused it or
+the keys could not be read, 2 on a usage error, and 3 when the registrar did not
+confirm the renewal, so renewing again later may succeed. `doctor`'s codes name the phase that
 failed, so a script can tell whose problem it is: 2 usage (a flag unknown,
 missing or malformed, or `--persona` naming no persona the network
 advertises); 10 the network's health,
@@ -3640,6 +3649,10 @@ output and exit 0.
 | `shn rotate exit 1` | core | core |
 | `shn rotate exit 2` | core | core |
 | `shn rotate exit 3` | core | core |
+| `shn renew exit 0` | core | core |
+| `shn renew exit 1` | core | core |
+| `shn renew exit 2` | core | core |
+| `shn renew exit 3` | core | core |
 | `shn doctor exit 0` | core | core |
 | `shn doctor exit 2` | core | core |
 | `shn doctor exit 10` | core | core |
@@ -3657,7 +3670,7 @@ writes all three again once the Accounts service accepts the registration.
 registrar accepts the new keys, it keeps the `sign.key` and `manifest.json` it
 replaces, never `enc.key`, readable and writable by the owner alone, in the
 directory's `predecessor` subdirectory, replacing what an earlier rotation kept
-there. `doctor` reads the two keys.
+there. `renew` reads the two keys and writes nothing. `doctor` reads the two keys.
 
 | Item | Class | Owner |
 |---|---|---|

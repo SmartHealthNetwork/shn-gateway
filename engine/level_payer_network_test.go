@@ -93,7 +93,10 @@ func TestLevelPayerDTR_NetworkRulesRefuseAtEveryLevel(t *testing.T) {
 			status: http.StatusBadRequest, msg: "parse questionnaire-package parameters failed"},
 		"duplicate key": {leg: "dtr-questionnaire-fetch", operation: pkg, body: dtrPackage(resourceParam("coverage", strings.Replace(dtrCoverage("cov-1", dtrFrameMember), `"status":"active"`, `"status":"active","status":"active"`, 1))),
 			status: http.StatusBadRequest, msg: "parse questionnaire-package parameters failed"},
-		"coverage parameter that cannot be read": {leg: "dtr-questionnaire-fetch", operation: pkg, body: dtrPackage(own, `{"name":"coverage","resource":5}`),
+		// Before the subject's coverage, so the subject cannot be bound
+		// (authority). After it, the request's own shape
+		// (TestPayerDTRPackage_AStopAfterTheSubjectIsBoundIsTheRequestsShape).
+		"coverage parameter that cannot be read": {leg: "dtr-questionnaire-fetch", operation: pkg, body: dtrPackage(`{"name":"coverage","resource":5}`, own),
 			status: http.StatusBadRequest, msg: "questionnaire-package coverage parameter is not a Coverage"},
 		"no patient named at all": {leg: "dtr-questionnaire-fetch", operation: pkg, body: dtrPackage(resourceParam("coverage", `{"resourceType":"Coverage","id":"cov-2","status":"active"}`)),
 			status: http.StatusBadRequest, msg: "not a Patient reference"},

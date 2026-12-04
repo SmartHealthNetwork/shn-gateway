@@ -2,7 +2,9 @@ package scenariodriver
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/rsa"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,18 +78,25 @@ type HTTPResult struct {
 }
 
 // MintDirectBearer mints a UDAP B2B direct bearer FAITHFUL to a holder BFF's CDS
-// client JWT: iss = the registered client_id, aud = the called endpoint URL (under
-// the config's IngressBase), exp ≤ 5min, a fresh jti, and NO sub. Signed RS384 with
-// Config.Key. The clock comes from Config.Now (house clock rule), not the wall clock.
+// client JWT: iss = the registered client_id, aud = the called endpoint URL (the
+// config's IngressBase plus the path called), exp ≤ 5min, a jti of its own, and NO
+// sub. Signed RS384 with Config.Key. The clock comes from Config.Now (house clock
+// rule), not the wall clock; the jti carries random bytes beside it, since the
+// ingress takes each jti once and a fixed clock would repeat it.
 func (d *Driver) MintDirectBearer(audURL string) (string, error) {
 	if d.cfg.Key == nil {
 		return "", errors.New("scenariodriver: MintDirectBearer: no signing key configured")
 	}
 	now := d.cfg.Now()
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("scenariodriver: mint direct bearer jti: %w", err)
+	}
+	nonce := hex.EncodeToString(b[:])
 	s, err := jwt.NewWithClaims(jwt.SigningMethodRS384, jwt.MapClaims{
 		"iss": d.cfg.ClientID,
 		"aud": audURL,
-		"jti": fmt.Sprintf("shn-drv-%d", now.UnixNano()),
+		"jti": fmt.Sprintf("shn-drv-%d-%s", now.UnixNano(), nonce),
 		"iat": now.Unix(),
 		"exp": now.Add(4 * time.Minute).Unix(),
 	}).SignedString(d.cfg.Key)
@@ -97,8 +106,9 @@ func (d *Driver) MintDirectBearer(audURL string) (string, error) {
 	return s, nil
 }
 
-// postBearer POSTs body to {IngressURL}{path} with a minted direct bearer whose aud
-// is {IngressBase}{path} — the audUnder contract the ingress enforces on every leg.
+// postBearer POSTs body to {IngressURL}{path} with a direct bearer minted for the
+// call, whose aud is {IngressBase}{path}: the URL called, which the ingress holds
+// every leg's direct bearer to.
 func (d *Driver) postBearer(path string, body []byte) (HTTPResult, error) {
 	endpoint := d.cfg.IngressURL + path
 	aud := d.cfg.IngressBase + path

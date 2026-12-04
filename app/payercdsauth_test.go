@@ -9,6 +9,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -229,15 +231,27 @@ func payerBootEnv(t *testing.T, payerURL, registeredBase string, extra map[strin
 // aud is the exact listing URL on the base CRD falls back to, its iss the
 // registered base and its jku the JWK Set under it. The gateway serves that
 // JWK Set with no credential. Its boot output says how CDS calls authenticate
-// and never holds the JWT or the key.
+// and never holds the JWT or the key. It runs once for each line the gateway
+// declares (SHN_CONTRACT_VERSIONS).
 func TestBuild_PayerCDSClientJWT(t *testing.T) {
+	for _, line := range []string{"2.0", "2.1", "2.2"} {
+		t.Run(line, func(t *testing.T) { payerCDSClientJWTAt(t, line) })
+	}
+}
+
+func payerCDSClientJWTAt(t *testing.T, line string) {
 	payer, calls := recordingPayer(t)
 	path, pk := writeCDSKey(t)
 	const registered = "https://payer-gw.example"
+	declared := "pa.crd@" + line + ",pa.dtr@" + line + ",pa.pas@" + line
 	env := payerBootEnv(t, payer.URL, registered, map[string]string{
 		"PAYER_DAVINCI_TOKEN_URL": payer.URL + "/token", "PAYER_DAVINCI_CLIENT_ID": "shn-gateway",
 		"PAYER_DAVINCI_CLIENT_KEY": path, "PAYER_DAVINCI_CLIENT_ALG": "ES384",
+		"SHN_CONTRACT_VERSIONS": declared,
 	})
+	if cfg, err := loadConfig(func(k string) string { return env[k] }); err != nil || strings.Join(cfg.ContractVersions, ",") != declared {
+		t.Fatalf("declared = %v (%v), want %s", cfg.ContractVersions, err, declared)
+	}
 	b, out, err := buildForTest(t, env)
 	if err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
@@ -303,6 +317,81 @@ func TestBuild_PayerCDSClientJWT(t *testing.T) {
 	y, _ := base64.RawURLEncoding.DecodeString(k.Y)
 	if k.Kid != tok.Header["kid"] || k.D != "" || !bytes.Equal(x, pk.X.FillBytes(make([]byte, 48))) || !bytes.Equal(y, pk.Y.FillBytes(make([]byte, 48))) {
 		t.Fatalf("served key %+v is not the payer client key's public half under the JWT's kid", k)
+	}
+}
+
+// TestBuild_ServesTLSAtTheAppDefaults: a gateway built at the app's defaults
+// (no CONFORMANCE_ENFORCEMENT, so none; no enrichment, no translation) with the
+// participant's TLS_CERT_FILE and TLS_KEY_FILE serves its main listener over
+// TLS 1.2 or later: a TLS 1.2 client reaches it, a TLS 1.1 one and a plain
+// http request do not. TLS on the participant-facing hop is the
+// participant's deployment, as for a direct integration; this is what the
+// gateway's own listener does with it. CRD matrix rows CDSH-use-of-json-1,
+// CDSH-security-and-safety-70, CRD-sec-2 and CRD-sec-3. The listener is served
+// as Run serves it (serveBounded); the TLS 1.1 and plain http refusals beside
+// the MinVersion check are Go's own server defaults, kept as supplementary.
+// It runs once for each line the gateway declares (SHN_CONTRACT_VERSIONS).
+func TestBuild_ServesTLSAtTheAppDefaults(t *testing.T) {
+	for _, line := range []string{"2.0", "2.1", "2.2"} {
+		t.Run(line, func(t *testing.T) { servesTLSAtTheAppDefaults(t, line) })
+	}
+}
+
+func servesTLSAtTheAppDefaults(t *testing.T, line string) {
+	payer, _ := recordingPayer(t)
+	path, _ := writeCDSKey(t)
+	certPath, keyPath, pool := writeTestCert(t)
+	declared := "pa.crd@" + line + ",pa.dtr@" + line + ",pa.pas@" + line
+	env := payerBootEnv(t, payer.URL, "https://payer-gw.example", map[string]string{
+		"PAYER_DAVINCI_TOKEN_URL": payer.URL + "/token", "PAYER_DAVINCI_CLIENT_ID": "shn-gateway",
+		"PAYER_DAVINCI_CLIENT_KEY": path, "PAYER_DAVINCI_CLIENT_ALG": "ES384",
+		"TLS_CERT_FILE": certPath, "TLS_KEY_FILE": keyPath,
+		"SHN_CONTRACT_VERSIONS": declared,
+	})
+	if cfg, err := loadConfig(func(k string) string { return env[k] }); err != nil || strings.Join(cfg.ContractVersions, ",") != declared {
+		t.Fatalf("declared = %v (%v), want %s", cfg.ContractVersions, err, declared)
+	}
+	if _, set := env["CONFORMANCE_ENFORCEMENT"]; set {
+		t.Fatal("the boot env sets CONFORMANCE_ENFORCEMENT; this row is about the app's defaults")
+	}
+	b, out, err := buildForTest(t, env)
+	if err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	if b.tlsCert == nil {
+		t.Fatal("build loaded no TLS keypair")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := serverFor(ln.Addr().String(), b.handler, b.tlsCert, nil)
+	if srv.TLSConfig == nil || srv.TLSConfig.MinVersion < tls.VersionTLS12 {
+		t.Fatalf("the main listener's TLS config %+v does not set TLS 1.2 as its minimum", srv.TLSConfig)
+	}
+	go func() { _ = serveBounded(srv, ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	url := "https://" + ln.Addr().String() + smartauth.CDSClientJWKSPath
+
+	tls12 := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	resp, err := tls12.Get(url)
+	if err != nil {
+		t.Fatalf("TLS 1.2 GET: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.TLS == nil || resp.TLS.Version < tls.VersionTLS12 {
+		t.Fatalf("TLS 1.2 GET = %d (TLS %v), want 200 over TLS 1.2 or later", resp.StatusCode, resp.TLS)
+	}
+	tls11 := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11}}}
+	if resp, err := tls11.Get(url); err == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("a TLS 1.1 client reached the gateway: %d", resp.StatusCode)
+	}
+	if resp, err := http.Get("http://" + ln.Addr().String() + smartauth.CDSClientJWKSPath); err == nil {
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Fatal("a plain http request was answered 200 on the TLS listener")
+		}
 	}
 }
 

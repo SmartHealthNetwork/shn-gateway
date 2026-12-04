@@ -197,13 +197,12 @@ Worth checking:
 
 ## Provider-data origination
 
-If your system of record does not yet speak native Da Vinci CRD/DTR/PAS, set
-`ORIGINATION_PROFILE=provider-data`: the gateway itself reads each exchange's
-order and clinical data from your FHIR system of record (`FHIR_DATA_URL`) and
-originates the full conformant CRD/DTR/PAS exchange on your behalf — there is no
-Da Vinci client for you to build. This is the broadest on-ramp: it works before
-your systems are Da Vinci-conformant at all, using only FHIR R4 read access to
-data you already have.
+For testing and onboarding, `ORIGINATION_PROFILE=provider-data` lets the gateway
+originate the use cases itself through its `/scenario` routes: it reads each
+exchange's order and clinical data from your FHIR system of record
+(`FHIR_DATA_URL`) and builds the CRD/DTR/PAS exchange. It is a test tool. It is
+not offered as a way to send your production exchanges, which come from your own
+Da Vinci system through the [native Da Vinci ingress](#native-da-vinci-ingress).
 
 `ORIGINATION_PROFILE=provider-data` requires `PROVIDER_DTR_POPULATE_URL` — a real
 SDC `Questionnaire/$populate` engine. The gateway resolves the payer's DTR
@@ -377,6 +376,9 @@ Four steps, all on your side:
    `Bearer`. A missing or rejected bearer returns `401` with the body
    FHIR `OperationOutcome`, whose issue diagnostic is
    `ingress authentication required`.
+   From shn-gateway v1.18.0 that `401` also carries the RFC 6750 challenge:
+   `WWW-Authenticate: Bearer error="invalid_token"` when a bearer was presented,
+   whatever made it unacceptable, and `WWW-Authenticate: Bearer` when none was.
 
    From shn-gateway v1.16.0 each route takes a bearer granted a scope that permits it:
    `system/Davinci.write` permits every route but a `Subscription`, and each route's own scope (such as
@@ -412,9 +414,14 @@ UDAP B2B form). Same key, same registration; the claims differ slightly:
 | header `alg` | the `alg` you registered (`ES384` or `RS384`) |
 | `iss` | your `client_id` |
 | `sub` | optional; if present, must equal `iss` |
-| `aud` | the endpoint you are calling (e.g. `{BASE}/Claim/$submit`) or `{BASE}` itself — any URL at or under the configured base |
+| `aud` | the URL of the call it authenticates: `{BASE}` plus the path you call, without a query (e.g. `{BASE}/Claim/$submit`, or `{BASE}/cds-services` for CDS Hooks discovery), as a CDS Hooks client JWT names the service it invokes. From v1.18.0 it must be exactly that URL; before, any URL at or under `{BASE}` was taken: `{BASE}` itself, another route, or a path above or below the one called is refused `401`. A percent-escape of a character that needs none (`%24` for `$`) names the same URL; `%2F` does not |
 | `exp` | required, and at most 5 minutes in the future |
-| `jti` | required, but not single-use — the JWT is reusable until it expires |
+| `jti` | required, and single-use from v1.18.0: the gateway records it for your `client_id`, and the same `jti` again, at any route, is refused `401`. Mint one JWT per call; a CDS Hooks client sends discovery and each hook with JWTs of their own |
+
+From v1.18.0, a direct bearer the gateway cannot check against its one-time-use record, because the
+record could not be read or written, is answered `503` (`ingress one-time-use record
+unavailable`), never `401`. Retry with a fresh JWT: the one you sent may have been
+recorded.
 
 Token-endpoint errors are deliberately generic (`invalid_client`,
 `invalid_scope`, `unsupported_grant_type`, `invalid_request`) and never echo key
@@ -477,8 +484,15 @@ Task Attachment Request.
   `X-SHN-Requester` header. Your system's answer reaches the payer's system as it sent it; from
   shn-gateway v1.12.0 its `Location` is not carried, and, when it lies under
   `PROVIDER_CDEX_TASK_URL`, your gateway states the Task's id to the payer's gateway, which names
-  the Task at its own address instead. See
+  the Task at its own address instead. From shn-gateway v1.18.0, a payer the network cannot
+  state reaches nothing of your system: a payer your gateway's registry does not hold when the
+  leg opens is answered with your gateway's own `500`, and one it holds in a role other than a
+  payer's is refused `403` on `authority`, where earlier releases carried the Task with a header
+  naming the payer and no identifiers. See
   [the provider's attachment-request Task in CONFIGURATION.md](CONFIGURATION.md#take-a-payers-request-for-documentation-the-attachment-request-task-provider-optional).
+  In the other direction, a payer's system is told, the same way, which provider the network
+  authenticated as the sender of each PAS request your system sends: your participant id and the
+  NPIs the network attests for you.
 
 **A payer reads its Task at a provider** (from shn-gateway v1.12.0), to learn its status: a plain
 FHIR read or vread of the Task it created.
@@ -506,8 +520,9 @@ FHIR read or vread of the Task it created.
   provider's own FHIR server (the direct-integration shape: create and read at one base, every
   address relative to it). The read is carried exactly, its query as sent, and the provider's
   answer comes back as it came: a `2xx` with its status, media type, `ETag`, `Last-Modified`
-  and `Retry-After`; any other with its status, media type and body, and none of its other
-  headers. A `HEAD` is served as the `GET`, without the body.
+  and `Retry-After`; any other with its status, media type and body, and from shn-gateway
+  v1.18.0 its `ETag`, `Last-Modified` and `Retry-After` too (before it, none of its other
+  headers). A `HEAD` is served as the `GET`, without the body.
   `GET /cdex/providers` marks each base that serves reads (`"reads": true`), and each base's
   `GET {base}/metadata` declares `read` and `vread` exactly there, so no base advertises a read
   the network would refuse. A read at the gateway's plain `GET /Task/{id}` names no provider and
@@ -896,6 +911,18 @@ for the full field reference, including the exactly-one-mode credential rule, an
 [Authenticating to your backend](#authenticating-to-your-backend-smart-backend-services)
 to set up the `PAYER_DAVINCI_CLIENT_*` credentials.
 
+**Which provider sent it** (from shn-gateway v1.18.0). Every call your gateway makes to your
+system within a provider's PAS request (the `$submit`, update and `$inquire` forwards, each call of
+a provider's Subscription to the PAS topic, and each read of your system of record within those
+legs) names the provider the network authenticated as the sender, in
+`X-SHN-Requester: <provider participant id>; identifiers="<system>|<value> …"`, with the NPIs the
+network attests for it. Your gateway sets it alone and never carries one from a caller. It is
+information only, so a system that ignores it receives exactly what it did before; trust it on
+your gateway's own client alone, and strip or ignore it from any other client your endpoint takes.
+A claim naming another provider organization than the sender's is carried and observed, never
+refused. See [Which provider sent it](CONFIGURATION.md#native-forward-payer-mode-payer_davinci_)
+for the form, the cases where nothing is sent, and the observer event.
+
 The engine continues to own authority enforcement regardless of native-forward
 mode: every forwarded leg is still independently authorized, sealed, and audited.
 A native-forwarded PAS or DTR answer, and a coverage-eligibility answer when you
@@ -1048,9 +1075,7 @@ defect does, is `CONFORMANCE_ENFORCEMENT`, a setting on your own gateway:
   as sent, apart from the gateway's registered edits. A validator that cannot be
   reached is recorded the same way. From v0.60.0 a check that can only record
   does not hold the message either: it is queued, and its finding is written
-  when the validator answers. From v0.63.0 one kind of check still waits: the
-  check of a payload this gateway itself translated between IG lines, which
-  refuses at every level. Before v0.63.0 a payer gateway's checks of the
+  when the validator answers. Before v0.63.0 a payer gateway's checks of the
   decision ExplanationOfBenefits it built from your system's answer also waited,
   sharing at most 2 seconds per exchange at `observe`; from v0.63.0 it builds
   none.
@@ -1064,7 +1089,12 @@ defect does, is `CONFORMANCE_ENFORCEMENT`, a setting on your own gateway:
   the bound value set or code system does not contain, or a code system the
   validator cannot check, licensed ones included), as the validator's recognized
   code-list issues report it, are recorded (from v0.55.0 that includes a code
-  system the validator does not know, `Terminology_TX_System_Unknown`); every
+  system the validator does not know, `Terminology_TX_System_Unknown`; from
+  v1.18.0, a code system a validator on HAPI FHIR 9.0 cannot check, which it
+  reports as `UNKNOWN_CODESYSTEM` with diagnostics saying the code system is
+  unknown and can't be validated, or that a value set could not be expanded
+  because the code system could not be found; at error severity, that message
+  id in any other wording is structural, as it was before); every
   other FHIR profile issue (cardinality, fixed and pattern values, slicing,
   extensions, lengths, any other terminology issue, or one the gateway cannot
   classify) and every fatal issue refuses. CDS Hooks summary length,
@@ -1084,18 +1114,14 @@ Any other value refuses to boot.
 Some checks are not about a payload's conformance and refuse at every level:
 authentication, authority (including a token presented with a request other than
 the one it was issued for), consent, the patient binding (each gateway identifies
-the member the request names by its own system), routing, replay, a repeated
-member name in any body, and the check of a payload this gateway itself translated
-between IG lines. From v0.62.0 an answer stamped with another contract line than its
+the member the request names by its own system), routing, replay, and a repeated
+member name in any body. From v0.62.0 an answer stamped with another contract line than its
 leg was routed at is relayed, and refused only under `REQUIRE_SHARED_LINE=true`.
 
-**Reading a finding.** At `observe`, `structural` and `strict`, if you run the gateway yourself — through the SHN Kit or a
-self-hosted deployment — findings appear in your own gateway log and observer
+**Reading a finding.** At `observe`, `structural` and `strict`, findings appear in your own gateway log and observer
 stream: look for the `conformance:` log line, or the `conformance.observed` event
 if you're watching the observer stream. At `observe` a finding can appear a few
-seconds after the exchange's own log lines, once the validator has answered. If
-SHN hosts your gateway, ask your SHN
-contact for a finding until partner login ships a self-serve view.
+seconds after the exchange's own log lines, once the validator has answered.
 
 ## Seed your own FHIR server
 

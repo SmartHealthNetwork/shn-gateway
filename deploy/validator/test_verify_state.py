@@ -24,7 +24,7 @@ class StateTests(unittest.TestCase):
    for old,new in [('line='+line,'line=wrong'),('elapsed=1ms','elapsed=600s'),('elapsed=1ms','elapsed=invalid'),('outcome=completed','outcome=failed')]:
     with self.subTest(line=line,replacement=new):self.assertNotEqual(self.call('logs',line,raw.replace(old,new,1)).returncode,0)
    self.assertNotEqual(self.call('logs',line,'').returncode,0)
-JAVA=['java','--class-path','/app/main.war','-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes','org.springframework.boot.loader.PropertiesLauncher']
+JAVA=['java','--class-path','/app/main.war','-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes','org.springframework.boot.loader.launch.PropertiesLauncher']
 PAS={'2.0':'2.0.1','2.1':'2.1.0','2.2':'2.2.1'}
 COMMON=['PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin','SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt','LANG=C.UTF-8']
 class ImageTests(unittest.TestCase):

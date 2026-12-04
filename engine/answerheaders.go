@@ -12,9 +12,11 @@ import (
 	"github.com/SmartHealthNetwork/shn-gateway/internal/contentcoding"
 )
 
-// answerHeaderNames are the headers of a participant's 2xx answer the network
-// carries, as a direct call would: each describes the answer, and none is an
-// address into its system.
+// answerHeaderNames are the headers of a participant's answer the network
+// carries, as a direct call would, on a 2xx and on any other status alike: each
+// describes the answer, and none is an address into its system. A challenge
+// (WWW-Authenticate) is not one: a participant's 401 or 403 is about its own
+// gateway's credential, and the challenge names its authorization server.
 var answerHeaderNames = []string{shnsdk.FrameHeaderETag, shnsdk.FrameHeaderLastModified, shnsdk.FrameHeaderRetryAfter}
 
 // Why a header of an answer was not carried: nothing else leaves one out. A
@@ -61,8 +63,9 @@ var AnswerHeaderNotCarriedValues = func() []string {
 	return out
 }()
 
-// answerHeadersOf reads the headers the network carries from a 2xx answer, and
-// the not-carried record of a strong ETag whose bytes the transport decoded.
+// answerHeadersOf reads the headers the network carries from an answer, of any
+// status, and the not-carried record of a strong ETag whose bytes the
+// transport decoded.
 func answerHeadersOf(resp *http.Response) (map[string]string, []string) {
 	var out map[string]string
 	var notCarried []string

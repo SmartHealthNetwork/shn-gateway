@@ -302,6 +302,7 @@ func TestExchangeRecord_IngressHubOutcomes(t *testing.T) {
 		// and from its payload-hash check, before anything is recorded.
 		{"authority, the token's patient", hubAnswers{status: 403, reason: "authz token's patient does not fit the leg", delivered: "no"}, ExchangeRefused, RefusedByHub, RefusalAuthority},
 		{"authority, the answer token's patient", hubAnswers{status: 502, reason: "authz token's patient does not fit the leg", delivered: "yes"}, ExchangeRefused, RefusedByHub, RefusalAuthority},
+		{"authority, the token's custodian", hubAnswers{status: 403, reason: "authz token's custodian is not the recipient", delivered: "no"}, ExchangeRefused, RefusedByHub, RefusalAuthority},
 		{"authentication", hubAnswers{status: 401, reason: "assertion verification failed", delivered: "no"}, ExchangeRefused, RefusedByHub, RefusalAuthentication},
 		{"routing", hubAnswers{status: 502, reason: "unknown recipient", delivered: "no"}, ExchangeRefused, RefusedByHub, RefusalRouting},
 		{"unknown leg", hubAnswers{status: 400, reason: "unknown transaction type", delivered: "no"}, ExchangeRefused, RefusedByHub, RefusalRouting},

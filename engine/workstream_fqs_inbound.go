@@ -14,9 +14,15 @@ import (
 	shnsdk "github.com/SmartHealthNetwork/shn-sdk"
 )
 
+// refusalCustodianNotRecipient refuses a federated query whose token names a
+// custodian other than the facility it reached: the Hub's own sentence for
+// the same refusal, since it is the same rule held again here.
+const refusalCustodianNotRecipient = "authz token's custodian is not the recipient"
+
 // handleFederatedQueryInbound is the facility source-side handler (UC-05, consent
 // backstop). The Hub-verified request token is already bound (handleInbound), but
-// the facility re-enforces, independently: (1) the leg carries a consent ref; (2)
+// the facility re-enforces, independently: (0) a custodian the token names is
+// THIS facility; (1) the leg carries a consent ref; (2)
 // consentsvc confirms a TREAT permit whose custodian is THIS facility and whose
 // recipient is the requester (defense in depth, AI-10/AI-13); (3) the token
 // subject binds to the queried patient; (4) the query is NARROW — named allowed
@@ -29,6 +35,18 @@ import (
 // adding pagination, so no one-way door is taken).
 func (g *Gateway) handleFederatedQueryInbound(w http.ResponseWriter, r *http.Request, env shnsdk.Envelope, tok shnsdk.Token, queryJSON []byte, answerTok string) {
 	ctx := r.Context()
+
+	// (0) A token that names a custodian discloses only that custodian's
+	// records. The Hub routes such a token only to its custodian; the facility
+	// holds it to the same rule, at every level, before it reads its system of
+	// record or asks the consent service, so a token minted for another
+	// facility's records discloses nothing here. A token that names no
+	// custodian is unbound and passes, as at the Hub.
+	if tok.Custodian != "" && tok.Custodian != g.cfg.HolderID {
+		exchangeOf(r.Context()).refusing(RefusalAuthority)
+		g.refuseInbound(w, r, legFederatedQuery, env, tok, answerTok, http.StatusForbidden, refusalCustodianNotRecipient, nil)
+		return
+	}
 
 	// (1) The leg MUST carry a consent reference.
 	if env.Metadata.ConsentRef == "" {

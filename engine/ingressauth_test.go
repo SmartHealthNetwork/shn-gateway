@@ -647,7 +647,7 @@ func TestIngressToken_KeyStoreDown_503NoStore_DirectBearerStillWorks(t *testing.
 	}
 	// The UDAP direct-bearer path does not depend on the key store.
 	direct := mintAssertion(t, priv, jwt.SigningMethodES384, jwt.MapClaims{
-		"iss": "br-provider", "sub": "br-provider", "aud": testIngressBaseURL,
+		"iss": "br-provider", "sub": "br-provider", "aud": testIngressBaseURL + "/cds-services",
 		"iat": now.Unix(), "exp": now.Add(time.Minute).Unix(), "jti": "d-1",
 	})
 	if !authOK(g, cdsReq(direct)) {
@@ -813,8 +813,9 @@ func TestIngressToken_ReplayStoreOutageIs503NotReplay401(t *testing.T) {
 // and the signing key fail together. The engine must still answer 503 — the row above
 // pairs a healthy key store with a broken record, and this one proves the combination a
 // DSN deployment can actually be in does not degrade to 401. The UDAP direct-bearer
-// path, which consults neither store, keeps working throughout.
-func TestIngressToken_WholeStoreDown_503_DirectBearerStillWorks(t *testing.T) {
+// path consults the replay record too (its single-use jti), so it is
+// unavailable alongside, never refused as a bad credential.
+func TestIngressToken_WholeStoreDown_503_DirectBearerUnavailableToo(t *testing.T) {
 	priv, pub := newTestClientKey(t)
 	down := &stubReplayStore{replay: true, err: errors.New("store down")}
 	g := gatewayWithAuthStores(t, "br-provider", pub, failingKeyStore{}, down)
@@ -833,11 +834,43 @@ func TestIngressToken_WholeStoreDown_503_DirectBearerStillWorks(t *testing.T) {
 		t.Fatalf("Cache-Control = %q, want no-store", rec.Header().Get("Cache-Control"))
 	}
 	direct := mintAssertion(t, priv, jwt.SigningMethodES384, jwt.MapClaims{
-		"iss": "br-provider", "sub": "br-provider", "aud": testIngressBaseURL,
+		"iss": "br-provider", "sub": "br-provider", "aud": testIngressBaseURL + "/cds-services",
 		"iat": now.Unix(), "exp": now.Add(time.Minute).Unix(), "jti": "d-1",
 	})
-	if !authOK(g, cdsReq(direct)) {
-		t.Fatal("direct bearer must still verify with the whole store down")
+	if ok, unavailable := g.ingressAuthOK(cdsReq(direct)); ok || !unavailable {
+		t.Fatalf("direct bearer with the whole store down = ok:%v unavailable:%v; want unavailable", ok, unavailable)
+	}
+	// The route names the record, not the key store, and the client's retry
+	// carries a fresh token.
+	w := httptest.NewRecorder()
+	g.Handler().ServeHTTP(w, cdsReq(direct))
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), msgIngressReplayUnavailable) {
+		t.Fatalf("discovery with the whole store down = %d %s; want 503 naming %q", w.Code, w.Body.String(), msgIngressReplayUnavailable)
+	}
+	// A direct bearer whose kid has an issued bearer's form sends the issued
+	// check to the key store too, and finds it down: the answer still names the
+	// record, whose write may have committed, so the retry is a fresh token.
+	eph, err := newEphemeralKeyStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g = gatewayWithAuthStores(t, "br-provider", pub, &unavailableKeyStore{IngressKeyStore: eph}, down)
+	withKID := jwt.NewWithClaims(jwt.SigningMethodES384, jwt.MapClaims{
+		"iss": "br-provider", "sub": "br-provider", "aud": testIngressBaseURL + "/cds-services",
+		"iat": now.Unix(), "exp": now.Add(time.Minute).Unix(), "jti": "d-2",
+	})
+	withKID.Header["kid"] = strings.Repeat("ab", kidHexLen/2)
+	signed, err := withKID.SignedString(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, keyDown := g.ingressAuth.verifyBearerScope(cdsReq(signed)); ok || !keyDown {
+		t.Fatalf("the issued-bearer check on a hex kid with the key store down = ok:%v keyDown:%v; want the key store down", ok, keyDown)
+	}
+	w = httptest.NewRecorder()
+	g.Handler().ServeHTTP(w, cdsReq(signed))
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), msgIngressReplayUnavailable) {
+		t.Fatalf("a hex-kid direct bearer with the whole store down = %d %s; want 503 naming %q", w.Code, w.Body.String(), msgIngressReplayUnavailable)
 	}
 }
 
@@ -968,9 +1001,9 @@ func TestIngressBearer_KeyStoreUnavailableIs503(t *testing.T) {
 		t.Fatalf("the refused request recorded %d exchanges, want 0", len(legs))
 	}
 
-	// The UDAP direct-bearer arm consults no shared store and keeps answering.
+	// The UDAP direct-bearer arm consults no key store and keeps answering.
 	direct := mintAssertion(t, priv, jwt.SigningMethodES384, jwt.MapClaims{
-		"iss": "br-provider", "sub": "br-provider", "aud": testIngressBaseURL,
+		"iss": "br-provider", "sub": "br-provider", "aud": testIngressBaseURL + "/cds-services",
 		"iat": now.Unix(), "exp": now.Add(time.Minute).Unix(), "jti": "d-outage",
 	})
 	dg := gatewayWithAuthStores(t, "br-provider", pub, &unavailableKeyStore{IngressKeyStore: eph}, nil)

@@ -163,15 +163,7 @@ func noteStatedAnswer(ctx context.Context, hdr shnsdk.HTTPFrameHeader) {
 	if !ok || sink == nil {
 		return
 	}
-	sink.status, sink.headers, sink.address = hdr.Status, nil, nil
-	for _, name := range answerHeaderNames {
-		if v := hdr.Headers[name]; v != "" {
-			if sink.headers == nil {
-				sink.headers = map[string]string{}
-			}
-			sink.headers[name] = v
-		}
-	}
+	sink.status, sink.headers, sink.address = hdr.Status, answerHeadersIn(hdr), nil
 	// The address headers a recipient's gateway states for the requester's
 	// gateway alone: a payer's on a DTR answer (the re-key, E-12, reads them)
 	// and a provider's on its answer to a payer's Task (the Location, E-16,
@@ -184,6 +176,21 @@ func noteStatedAnswer(ctx context.Context, hdr shnsdk.HTTPFrameHeader) {
 			sink.address[name] = v
 		}
 	}
+}
+
+// answerHeadersIn are the answer headers a frame states (answerHeaderNames),
+// as they came, or nil.
+func answerHeadersIn(hdr shnsdk.HTTPFrameHeader) map[string]string {
+	var out map[string]string
+	for _, name := range answerHeaderNames {
+		if v := hdr.Headers[name]; v != "" {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[name] = v
+		}
+	}
+	return out
 }
 
 // relayedAnswerStatus is the status a relayed answer is written to the

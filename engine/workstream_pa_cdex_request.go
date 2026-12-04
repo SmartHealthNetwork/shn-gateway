@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/SmartHealthNetwork/shn-gateway/engine/relay"
 	"github.com/SmartHealthNetwork/shn-gateway/internal/endpointcert"
@@ -38,15 +37,6 @@ var legCDexAttachmentRequest = inboundLeg{"provider-disclosure", "cdex-attachmen
 // Task endpoint for its own system has nowhere to carry a payer's
 // attachment-request Task.
 const refusalCDexRequestNotTaken = "this provider takes no attachment-request Task: its gateway has no Task endpoint of its own system to carry it to"
-
-// RequesterHeader names, on the Task forward to the provider's own system,
-// the payer the network authenticated as the Task's sender: its participant
-// id, then `; identifiers="<system>|<value> …"`, the payer identities the
-// network's registry attests for it, space-separated, when it has any. The
-// provider's gateway sets it on the forward alone and never reads it from a
-// caller, so a provider's release decision need not rest on the Task's own
-// requester.
-const RequesterHeader = "X-SHN-Requester"
 
 // CDexRequesterDiffersEvent is the observer event a provider's gateway raises
 // when a Task's requester identifier is not one the network attests for the
@@ -109,8 +99,10 @@ func (g *Gateway) handleCDexRequestInbound(w http.ResponseWriter, r *http.Reques
 	}
 	g.noteSubjectBinding(ctx, legCDexRequest, env.Metadata.CorrelationID, tok.Subject, subjectPCI)
 	payer := env.Metadata.Sender
-	ids := g.attestedPayerIDs(payer)
-	g.noteCDexRequester(task, ids, env.Metadata.CorrelationID, legCDexRequest)
+	// The payer as the leg states it (requesterstatement.go): its attested
+	// identities, against which the Task's own requester is compared.
+	requester, _ := requesterStatementFrom(ctx)
+	g.noteCDexRequester(task, requester.payerIDs, env.Metadata.CorrelationID, legCDexRequest)
 	payload, err := g.cdexTaskReturnRekey(ctx, body, "application/fhir+json", payer)
 	if err != nil {
 		g.refuseCDexTaskRekey(w, r, env, tok, answerTok, err)
@@ -121,7 +113,6 @@ func (g *Gateway) handleCDexRequestInbound(w http.ResponseWriter, r *http.Reques
 	// tracked, so a failure can say whether that system was asked.
 	ctx = withNativeForward(withResponderCorrelation(ctx, env.Metadata.CorrelationID))
 	exchangeOf(ctx).trackForward()
-	ctx = withForwardHeaders(ctx, http.Header{RequesterHeader: {requesterHeaderValue(payer, ids)}})
 	result, err := st.cdexTask.forwardCDexTask(ctx, payload)
 	r = r.WithContext(ctx)
 	if err != nil {
@@ -151,33 +142,6 @@ func (g *Gateway) refuseCDexTaskRekey(w http.ResponseWriter, r *http.Request, en
 		exchangeOf(r.Context()).refusingFidelity(vocab.RefusalStageVerify)
 	}
 	g.refuseInbound(w, r, legCDexAttachmentRequest, env, tok, answerTok, http.StatusUnprocessableEntity, refusalCDexTaskRekey+err.Error(), nil)
-}
-
-// attestedPayerIDs are the payer identities the network's registry attests
-// for payer (its operator-attested payerIds), none when it attests none.
-func (g *Gateway) attestedPayerIDs(payer string) []shnsdk.PayerIdentifier {
-	e, ok := g.cfg.Reg.Lookup(payer)
-	if !ok {
-		return nil
-	}
-	return append([]shnsdk.PayerIdentifier(nil), e.PayerIDs...)
-}
-
-// requesterHeaderValue is RequesterHeader's value for payer and the payer
-// identities the network attests for it. A registry identity holds no
-// whitespace and no '|' (the registrar's rule), so the list reads back
-// unambiguously; a quote or a backslash in one is escaped as a
-// quoted-string's.
-func requesterHeaderValue(payer string, ids []shnsdk.PayerIdentifier) string {
-	if len(ids) == 0 {
-		return payer
-	}
-	parts := make([]string, len(ids))
-	for i, id := range ids {
-		parts[i] = id.System + "|" + id.Value
-	}
-	esc := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(strings.Join(parts, " "))
-	return payer + `; identifiers="` + esc + `"`
 }
 
 // noteCDexRequester raises CDexRequesterDiffersEvent when the Task's

@@ -92,6 +92,68 @@ var carriedRequestLegs = []carriedRequestLeg{
 		}, pasInquiryRequestProfile},
 }
 
+// carriedRequestLegsAt are carriedRequestLegs with requests built at PAS
+// line: at 2.0 the requests they have always carried; at a later line the
+// Originator's builders' submission, amendment and inquiry at that line.
+func carriedRequestLegsAt(line string) []carriedRequestLeg {
+	if line == "2.0" {
+		return carriedRequestLegs
+	}
+	legs := append([]carriedRequestLeg(nil), carriedRequestLegs...)
+	for i := range legs {
+		switch legs[i].leg {
+		case "pas-claim":
+			legs[i].request = func(t *testing.T) []byte { return originatorBuiltConformantBundleAtLine(t, line, "MBR-COVERED") }
+		case "pas-claim-update":
+			legs[i].request = func(t *testing.T) []byte {
+				return originatorBuiltConformantUpdateBundleAtLine(t, line, "convergence-pas-update-0001", "convergence-pas-submit-0001")
+			}
+		case "pas-claim-inquire":
+			legs[i].request = func(t *testing.T) []byte { return originatorBuiltInquiryBundleAtLine(t, line, "MBR-COVERED") }
+		}
+	}
+	return legs
+}
+
+// wantJudgedAtLine asserts the request was judged at PAS line, from what the
+// run produced: each lane call is on the line's own lane (the gateway has no
+// other: a judgement at another line finds no lane and cannot run) and is the
+// line's own reading of an undeclared request (the line's request Bundle
+// profile whole at 2.0 and for an inquiry, the per-entry reading at 2.1 and
+// 2.2, its Claim declaring its candidate profile), a finding on the request
+// names that line, and an answer frame that states a contract token states
+// that line's (the payer's relayed answer states none).
+//
+// The line is asserted only at structural and strict. At none and observe no
+// lane judges the request and nothing the handler produces depends on the
+// line, so there it asserts nothing, and a run that fell back to another line
+// would pass.
+func (run carriedRequestRun) wantJudgedAtLine(t *testing.T, leg carriedRequestLeg, line string) {
+	t.Helper()
+	for _, call := range run.calls {
+		if call.line != line {
+			t.Fatalf("the %s lane was asked, want %s", call.line, line)
+		}
+		if line == "2.0" || leg.leg == "pas-claim-inquire" {
+			if call.profile != leg.profile {
+				t.Fatalf("a lane was asked %q, want the line profile %q", call.profile, leg.profile)
+			}
+			continue
+		}
+		if call.profile != "" || !bytes.Contains(call.body, []byte(`StructureDefinition/profile-claim`)) {
+			t.Fatalf("at %s the request Bundle was asked at %q, want the per-entry reading (no profile, the Claim declaring its candidate)", line, call.profile)
+		}
+	}
+	if run.stamp != "" && run.stamp != "pa.pas@"+line {
+		t.Fatalf("the answer frame states %q, want pa.pas@%s", run.stamp, line)
+	}
+	for _, f := range run.findings {
+		if f.LegType == leg.leg && f.Whose == "peer" && f.Line != "" && f.Line != line {
+			t.Fatalf("the request was judged at PAS %s, want %s: %+v", f.Line, line, f)
+		}
+	}
+}
+
 // requestBundleShaped is a request Bundle with what the request Bundle
 // profile asks of the Bundle itself at every line (pasRequestBundleRules): an
 // identifier, a timestamp, a fullUrl on every entry and the Claim first.
@@ -157,8 +219,10 @@ func withMetaProfile(t *testing.T, body []byte, profiles ...string) []byte {
 type carriedRequestRun struct {
 	rec *httptest.ResponseRecorder
 	// status and answer are the leg's answer as the requester reads it.
-	status   int
-	answer   []byte
+	status int
+	answer []byte
+	// stamp is the contract token the answer's frame states.
+	stamp    string
 	calls    []requestCall
 	seen     [][]byte
 	findings []ConformanceFinding
@@ -210,7 +274,7 @@ func driveCarriedRequestOn(t *testing.T, leg carriedRequestLeg, level Conformanc
 		if err != nil {
 			t.Fatalf("decode the answer frame: %v", err)
 		}
-		run.status, run.answer = hdr.Status, answer
+		run.status, run.answer, run.stamp = hdr.Status, answer, hdr.Headers[shnsdk.FrameHeaderContractVersion]
 	}
 	run.seen, run.findings = seen.received(), append([]ConformanceFinding(nil), *findings...)
 	return run
@@ -262,7 +326,29 @@ func (run carriedRequestRun) requestPeerFinding(leg string) bool {
 // A request that declares no profile is judged against its line's request
 // Bundle profile without a version (the inquiry request Bundle's on $inquire).
 func TestCarriedPASRequest_JudgedAtThePayersLevel(t *testing.T) {
-	for _, leg := range carriedRequestLegs {
+	carriedPASRequestJudgedAtThePayersLevel(t, "2.0")
+}
+
+// TestCarriedPASRequest_JudgedAtThePayersLevel at PAS 2.1. The line is
+// asserted only at structural and strict: at none and observe nothing the
+// handler produces depends on the line (wantJudgedAtLine).
+func TestCarriedPASRequest_JudgedAtThePayersLevel_AtLine21(t *testing.T) {
+	carriedPASRequestJudgedAtThePayersLevel(t, "2.1")
+}
+
+// TestCarriedPASRequest_JudgedAtThePayersLevel at PAS 2.2. The line is
+// asserted only at structural and strict: at none and observe nothing the
+// handler produces depends on the line (wantJudgedAtLine).
+func TestCarriedPASRequest_JudgedAtThePayersLevel_AtLine22(t *testing.T) {
+	carriedPASRequestJudgedAtThePayersLevel(t, "2.2")
+}
+
+// carriedPASRequestJudgedAtThePayersLevel is TestCarriedPASRequest_JudgedAtThePayersLevel
+// at PAS line: the requests built at that line (carriedRequestLegsAt), routed
+// at it, its lane scripted. At 2.1 and 2.2 a submission's or an amendment's
+// request Bundle is read per entry (TestCarriedPASRequest_ReadPerEntryAtTwoOneAndTwoTwo).
+func carriedPASRequestJudgedAtThePayersLevel(t *testing.T, line string) {
+	for _, leg := range carriedRequestLegsAt(line) {
 		for _, c := range []struct {
 			name    string
 			verdict scriptedVerdict
@@ -284,20 +370,14 @@ func TestCarriedPASRequest_JudgedAtThePayersLevel(t *testing.T) {
 			for _, level := range allLevels {
 				t.Run(leg.leg+"/"+c.name+"/"+level.String(), func(t *testing.T) {
 					body := withMetaProfile(t, leg.request(t))
-					run := driveCarriedRequest(t, leg, level, map[string]scriptedVerdict{"2.0": c.verdict}, body, "pa.pas@2.0")
+					run := driveCarriedRequest(t, leg, level, map[string]scriptedVerdict{line: c.verdict}, body, "pa.pas@"+line)
+					run.wantJudgedAtLine(t, leg, line)
 					if level == EnforcementNone || level == EnforcementObserve {
 						if len(run.calls) != 0 {
 							t.Fatalf("at %s no validator is called for the request, got %d calls", level, len(run.calls))
 						}
-					} else {
-						if len(run.calls) == 0 {
-							t.Fatal("no lane was asked")
-						}
-						for _, call := range run.calls {
-							if call.profile != leg.profile {
-								t.Fatalf("a lane was asked %q, want the line profile %q", call.profile, leg.profile)
-							}
-						}
+					} else if len(run.calls) == 0 {
+						t.Fatal("no lane was asked")
 					}
 					switch want := c.want[level]; want {
 					case "carried", "carried+finding":

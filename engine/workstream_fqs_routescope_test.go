@@ -24,14 +24,14 @@ func TestFederatedQueryRouteScope(t *testing.T) {
 					c.ConformanceEnforcement = level
 					c.ExchangeObserved = got.observe
 				})
-				wantScopeRefused(t, providerCall(g, route.method, route.path, providerDirectBearer(t, priv, "")), &got, route)
+				wantScopeRefused(t, providerCall(g, route.method, route.path, providerDirectBearer(t, priv, "", route.path)), &got, route)
 			})
 		}
 	}
 	for _, registered := range []string{"system/Task.c", "system/Task.write", "system/*.c", ProviderUmbrellaScope} {
 		t.Run("admitted/"+registered, func(t *testing.T) {
 			g := providerScopeGateway(t, pub, []string{registered})
-			wantScopeAdmitted(t, providerCall(g, route.method, route.path, providerDirectBearer(t, priv, "")))
+			wantScopeAdmitted(t, providerCall(g, route.method, route.path, providerDirectBearer(t, priv, "", route.path)))
 		})
 	}
 }

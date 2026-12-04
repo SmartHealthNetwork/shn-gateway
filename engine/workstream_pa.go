@@ -155,6 +155,11 @@ var (
 // bound to one leg's operation cannot be lifted onto another's, AI-11) and
 // gives the amended re-POST its own scope (pas-update-bundle beside
 // pas-bundle, FR-34).
+//
+// A leg that states its requester (StatesRequester) has the recipient's
+// gateway name the sender the network authenticated to its participant's own
+// system: the PAS legs, which a provider sends a payer, and the CDex legs
+// that reach a provider's system, which a payer sends.
 var paLegs = map[string]legDetail{
 	"coverage-eligibility":    {Physics: paReadOnly, Contract: "", Seam: paSeamPayer},
 	"dtr-questionnaire-fetch": {Physics: paReadOnly, Contract: "pa.dtr", Seam: paSeamPayer},
@@ -162,12 +167,12 @@ var paLegs = map[string]legDetail{
 	"crd-order-select":        {Physics: paReadOnly, Contract: "pa.crd", Seam: paSeamPayer},
 	"crd-order-dispatch":      {Physics: paReadOnly, Contract: "pa.crd", Seam: paSeamPayer},
 	// The submit and the amended re-POST (F-B1) change the payer's record.
-	"pas-claim":        {Physics: paMutating, Contract: "pa.pas", Seam: paSeamPayer},
-	"pas-claim-update": {Physics: paMutating, Contract: "pa.pas", Seam: paSeamPayer},
+	"pas-claim":        {Physics: paMutating, Contract: "pa.pas", Seam: paSeamPayer, StatesRequester: true},
+	"pas-claim-update": {Physics: paMutating, Contract: "pa.pas", Seam: paSeamPayer, StatesRequester: true},
 	// The inquiry (Claim/$inquire) reads the payer's own record: the inquiry
 	// itself decides nothing, though the answer may report a decision the payer
 	// already made.
-	"pas-claim-inquire": {Physics: paReadOnly, Contract: "pa.pas", Seam: paSeamPayer},
+	"pas-claim-inquire": {Physics: paReadOnly, Contract: "pa.pas", Seam: paSeamPayer, StatesRequester: true},
 	// A CDex $submit-attachment adds documentation to the payer's record of a
 	// prior authorization. It is carried as sent whatever the two sides' PA
 	// lines: no declared contract line governs it until a second CDex line
@@ -178,21 +183,21 @@ var paLegs = map[string]legDetail{
 	// submission is.
 	// The provider takes it only once its gateway is configured with its own
 	// system's Task endpoint, so no gateway declares it until then.
-	"cdex-attachment-request": {Physics: paMutating, Contract: "", Seam: paSeamProvider, TakenWhenSet: settingProviderCDexTaskURL},
+	"cdex-attachment-request": {Physics: paMutating, Contract: "", Seam: paSeamProvider, TakenWhenSet: settingProviderCDexTaskURL, StatesRequester: true},
 	// A payer's read of the attachment-request Task it created, at the
 	// provider's own Task endpoint: a FHIR read or vread, which changes
 	// nothing. Its contract is the attachment request's, carried whatever
 	// the two sides' PA lines. Its address is its request frame's readPath,
 	// and the provider takes it only once its gateway is configured with the
 	// scope it reads its own Tasks with.
-	"cdex-task-status": {Physics: paReadOnly, Contract: "", Seam: paSeamProvider, TakenWhenSet: settingProviderCDexReadScope, ReadPath: true},
+	"cdex-task-status": {Physics: paReadOnly, Contract: "", Seam: paSeamProvider, TakenWhenSet: settingProviderCDexReadScope, ReadPath: true, StatesRequester: true},
 	// A payer's topic Subscription to the changes of its Tasks, at the
 	// provider's own Subscription endpoint: its create, update and delete
 	// change the provider's store. Carried whatever the two sides' PA lines,
 	// as the Task's legs are. The interaction is its request frame's
 	// subscriptionRequest, and the provider takes it only once its gateway is
 	// configured with the scope it reaches its own Subscription endpoint with.
-	"cdex-task-subscribe": {Physics: paMutating, Contract: "", Seam: paSeamProvider, TakenWhenSet: settingProviderCDexSubscriptionScope, Subscribe: true},
+	"cdex-task-subscribe": {Physics: paMutating, Contract: "", Seam: paSeamProvider, TakenWhenSet: settingProviderCDexSubscriptionScope, Subscribe: true, StatesRequester: true},
 	// A provider's notification of a change to a payer's CDex Tasks, which
 	// its system posts to the notification address its gateway wrote into
 	// the payer's Subscription, delivered to the payer's own endpoint: a
@@ -209,7 +214,7 @@ var paLegs = map[string]legDetail{
 	// lines. The interaction is its request frame's subscriptionRequest, and
 	// the payer takes it once its gateway is configured with the scope it
 	// reaches its own Subscription endpoint with, from that setting alone.
-	"pas-subscription-subscribe": {Physics: paMutating, Contract: "", Seam: paSeamPayer, TakenWhenSet: settingPayerSubscriptionScope, Subscribe: true},
+	"pas-subscription-subscribe": {Physics: paMutating, Contract: "", Seam: paSeamPayer, TakenWhenSet: settingPayerSubscriptionScope, Subscribe: true, StatesRequester: true},
 	// A payer's notification of a provider's Subscription to the PAS topic,
 	// which its system posts to the notification address its gateway wrote
 	// into that Subscription, delivered to the provider's own endpoint: a
@@ -269,7 +274,7 @@ func (g *Gateway) paRoutes(role string) []mountedRoute {
 		// Every ingress answer carries X-Correlation-Id and X-SHN-Leg-Id
 		// (correlationheader.go): the caller's trace value and the leg's id,
 		// settled before the handler runs.
-		route("GET /cds-services", noCredential, g.withIngressCorrelation(g.handleCDSDiscovery))
+		route("GET /cds-services", noCredential, g.withIngressCorrelation(withIngressCaller(g.handleCDSDiscovery)))
 		route("POST /cds-services/{id}", noCredential, g.ingressRoute(RouteCRD))
 		route("POST /Questionnaire/$questionnaire-package", noCredential, g.ingressRoute(RouteDTR))
 		// The package's adaptive rounds (SDC $next-question) ride the same

@@ -74,9 +74,12 @@ func TestSubjectResource_TheSubjectWithoutDemographicsBindsByIDAlone(t *testing.
 				return pci, status, msg
 			},
 			subject: pasSubjectResource,
+			// The consistency check is held until the subject's binding has
+			// judged the bundle: with a party under the member's number the
+			// binding refuses it first, at every level.
 			strict: map[string]refusal{
-				"provider": {http.StatusForbidden, "inconsistent patient in PAS bundle"},
-				"payer":    {http.StatusForbidden, "inconsistent patient in PAS bundle"},
+				"provider/no party": {http.StatusForbidden, "inconsistent patient in PAS bundle"},
+				"payer/no party":    {http.StatusForbidden, "inconsistent patient in PAS bundle"},
 			},
 		},
 		"crd-order-select": {

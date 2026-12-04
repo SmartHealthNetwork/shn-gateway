@@ -16,8 +16,11 @@ import (
 )
 
 // The Subscriptions R5 Backport IG's canonicals.
-// BackportSubscriptionProfile is the profile a topic subscription's
-// meta.profile names.
+// BackportSubscriptionProfile is the Backport IG's topic Subscription profile.
+// A Subscription's meta.profile may name it, a topic's own Subscription
+// profile, or none: the closed shape does not read meta.profile, and a
+// notifier's system decides for itself how it reads a Subscription that
+// does not name it.
 const (
 	BackportSubscriptionProfile = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-subscription"
 	extFilterCriteria           = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-filter-criteria"
@@ -25,6 +28,7 @@ const (
 	extHeartbeatPeriod          = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-heartbeat-period"
 	extTimeout                  = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-timeout"
 	extMaxCount                 = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-max-count"
+	extChannelType              = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-channel-type"
 )
 
 // backportExtensionAt is where each allowlisted Backport extension may sit in
@@ -119,8 +123,9 @@ type Topic interface {
 	// Extensions are the extension URLs the topic's Subscription profile
 	// defines, allowed beside the Backport IG's.
 	Extensions() []string
-	// CheckFilter is the filter rule, whole: the filter holds only the topic's
-	// parameters, each naming values the subscriber may name.
+	// CheckFilter is the filter rule, whole: which parameters the filter may
+	// hold, and that each parameter its authority check reads names only
+	// values the subscriber may name.
 	CheckFilter(subscriber Holder, params []FilterParam) *Refusal
 	// SubscribeLeg is the subscribe leg's flat transaction type.
 	SubscribeLeg() string
@@ -298,19 +303,35 @@ func canonicalIs(v, canonical string) bool {
 // CheckShape is the closed shape, a network rule at every level, at the
 // notifier's gateway on a Subscription create or update. It refuses 403,
 // recorded authority:
-//   - rule 1: a Subscription whose meta.profile does not name the Backport
-//     Subscription profile, or whose criteria is not t's canonical, with or
-//     without a |version (a query after it included);
-//   - rule 2: a channel other than rest-hook, a payload other than
-//     application/fhir+json, or a payload content (the Backport
-//     payload-content extension on channel.payload, required) outside t's
-//     contents, empty always among them;
+//   - rule 1: a Subscription whose criteria is not t's canonical, with or
+//     without a |version (a query after it included). Its meta.profile is
+//     not read: a topic's own Subscription profile (PAS 2.1.0's derives from
+//     R4's Subscription, not the Backport profile) and no profile at all are
+//     carried as sent, and the criteria, a canonical and never a search, holds
+//     the Subscription to the topic however the notifier's system reads it;
+//   - rule 2: a channel other than rest-hook, or one whose channel.type
+//     carries the Backport channel-type extension (it names a channel R4
+//     lacks, which would deliver around the network's notification
+//     address); a payload stated as anything but application/fhir+json (a
+//     payload value left out is carried: PAS 2.1.0 makes it optional, and a
+//     notification body the network cannot read is refused when it
+//     arrives); a channel stating no payload and no payload content (its
+//     notifications would carry no body, which names nothing the
+//     notification leg can bind to a subject); or a payload content (the
+//     Backport payload-content extension on channel.payload, required)
+//     that is not exactly one of t's contents, empty never among them;
 //   - rule 4: any modifierExtension, anywhere, and any extension other than
 //     the Backport IG's filter-criteria, payload-content, heartbeat-period,
 //     timeout and max-count, each where the IG puts it and holding exactly its
 //     one value[x] (backportValue), and those the topic's profile defines
-//     (t.Extensions), anywhere. Member names are compared under case folding,
-//     as a lenient reader would take them;
+//     (t.Extensions), anywhere. The allowlist holds the Backport IG's
+//     extensions a rest-hook Subscription uses. Any other is
+//     refused because the network cannot tell whether an extension it does
+//     not know widens what the notifier's system sends, or to whom (a
+//     server's own extension can deliver a search result in place of the
+//     matched resource), and the topic's filter is what holds a delivered
+//     decision to its subscriber. Member names are compared under case
+//     folding, as a lenient reader would take them;
 //
 // then rule 3, the filter (ParseFilters, then t.CheckFilter).
 func CheckShape(s *Subscription, t Topic, subscriber Holder) *Refusal {
@@ -332,17 +353,6 @@ func CheckShape(s *Subscription, t Topic, subscriber Holder) *Refusal {
 
 // checkTopicSubscription is the closed shape's topic rule.
 func checkTopicSubscription(s *Subscription, t Topic) *Refusal {
-	profiled := false
-	if p := s.root.member("meta").member("profile"); p != nil && p.kind == '[' {
-		for _, e := range p.elems {
-			if v, ok := e.stringOf(); ok && canonicalIs(v, BackportSubscriptionProfile) {
-				profiled = true
-			}
-		}
-	}
-	if !profiled {
-		return forbidden(refusalShapeFirst + "meta.profile does not name the Backport Subscription profile, so it is not a topic subscription")
-	}
 	criteria, ok := s.root.member("criteria").stringOf()
 	if !ok || !canonicalIs(criteria, t.Canonical()) {
 		return forbidden(refusalShapeFirst + "criteria is not the topic's canonical " + t.Canonical())
@@ -356,8 +366,24 @@ func checkChannel(s *Subscription, t Topic) *Refusal {
 	if typ, _ := ch.member("type").stringOf(); typ != channelRestHook {
 		return forbidden(refusalShapeFirst + "channel.type is not rest-hook")
 	}
-	if payload, _ := ch.member("payload").stringOf(); payload != channelPayload {
-		return forbidden(refusalShapeFirst + "channel.payload is not application/fhir+json")
+	// The Backport channel-type extension, at its place on channel.type,
+	// names a channel R4 lacks: a notifier's system that reads it delivers
+	// on that channel, around the network's notification address. Refused
+	// on authority, as every channel refusal is.
+	if te := ch.memberFolded("_type").memberFolded("extension"); te != nil && te.kind == '[' {
+		for _, e := range te.elems {
+			if u, _ := e.member("url").stringOf(); u == extChannelType {
+				return forbidden(refusalShapeFirst + "channel.type carries the Backport channel-type extension, which names a channel other than rest-hook, so the notifier's system would deliver around the network's notification address")
+			}
+		}
+	}
+	// An absent payload value is carried; a payload member in any spelling
+	// must be the one this network reads, so a lenient reader that took
+	// another spelling for it reads the same.
+	if ch.memberFolded("payload") != nil {
+		if payload, _ := ch.member("payload").stringOf(); payload != channelPayload {
+			return forbidden(refusalShapeFirst + "channel.payload is not application/fhir+json")
+		}
 	}
 	var contents []string
 	p := ch.memberFolded("_payload")
@@ -380,6 +406,11 @@ func checkChannel(s *Subscription, t Topic) *Refusal {
 		}
 	}
 	switch {
+	// No payload and no content: in R4 the notifier sends each notification
+	// with no body, which names nothing the notification leg can bind to its
+	// subject, so the network cannot hold it to the subscriber's authority.
+	case len(contents) == 0 && ch.memberFolded("payload") == nil:
+		return forbidden(refusalShapeFirst + "the channel states no payload and no payload content, so its notifications would carry no body, which names nothing the notification leg can bind to a subject")
 	case len(contents) != 1:
 		return forbidden(refusalShapeFirst + "channel.payload states no one payload content")
 	case contents[0] == contentEmpty:
@@ -456,7 +487,7 @@ func checkExtensionArray(arr *jnode, path string, topic []string) *Refusal {
 			}
 		case slices.Contains(topic, u):
 		default:
-			return forbidden(refusalShapeFirst + "it carries an extension this network does not carry there: " + u)
+			return forbidden(refusalShapeFirst + "it carries an extension this network does not carry there, and the network cannot tell whether an extension it does not know widens what the notifier's system sends, or to whom: " + u)
 		}
 		if containsMember(e, foldedModifierExtension) {
 			return forbidden(refusalShapeFirst + "it carries a modifierExtension")
@@ -490,9 +521,11 @@ type FilterValue struct {
 	Value     string
 }
 
-// FilterParam is one filter parameter: its name, its modifier ("" when none)
-// and its values.
+// FilterParam is one filter parameter: the resource type its
+// filter-criteria opens with ("" when it names none), its name, its modifier
+// ("" when none) and its values.
 type FilterParam struct {
+	ResourceType   string
 	Name, Modifier string
 	Values         []FilterValue
 }
@@ -563,12 +596,12 @@ func parseFilterCriteria(v string) ([]FilterParam, *Refusal) {
 	if strings.ContainsFunc(v, func(r rune) bool { return r <= ' ' || r == 0x7f || r == '%' || r == '\\' || r == '+' }) {
 		return nil, malformedFilter("it holds a percent sign, plus sign, backslash, space or control character")
 	}
-	query := v
+	query, resourceType := v, ""
 	if rt, q, ok := strings.Cut(v, "?"); ok {
 		if !filterResourceType.MatchString(rt) || strings.Contains(q, "?") {
 			return nil, malformedFilter("only one resource type and \"?\" may open it")
 		}
-		query = q
+		query, resourceType = q, rt
 	}
 	if query == "" {
 		return nil, malformedFilter("it names no parameter")
@@ -583,7 +616,7 @@ func parseFilterCriteria(v string) ([]FilterParam, *Refusal) {
 		if !filterName.MatchString(name) || (hasModifier && !filterModifier.MatchString(modifier)) {
 			return nil, malformedFilter("a parameter's name or modifier is not one")
 		}
-		p := FilterParam{Name: name, Modifier: modifier}
+		p := FilterParam{ResourceType: resourceType, Name: name, Modifier: modifier}
 		for _, raw := range strings.Split(values, ",") {
 			fv := FilterValue{Value: raw}
 			if sys, val, has := strings.Cut(raw, "|"); has {

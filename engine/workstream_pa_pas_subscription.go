@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/SmartHealthNetwork/shn-gateway/connectors/smartauth"
 	"github.com/SmartHealthNetwork/shn-gateway/internal/endpointcert"
 	"github.com/SmartHealthNetwork/shn-gateway/pa/pastopic"
 	"github.com/SmartHealthNetwork/shn-gateway/pa/subscription"
@@ -43,9 +44,9 @@ import (
 // Every rule is the subscribe leg's (workstream_pa_subscribe_inbound.go,
 // written out at workstream_pa_cdex_subscription.go), held to the PAS topic:
 // its filter names the provider's own attested identifiers
-// (pastopic.Topic.CheckFilter), and the forward names no subscriber in a
-// header of the network's (the PAS topic registers none; the filter carries
-// the subscriber).
+// (pastopic.Topic.CheckFilter), and every call names the provider to the
+// payer's system (RequesterHeader), as every call within a provider's PAS
+// request does (requesterstatement.go).
 
 var legPASSubscriptionSubscribeInbound = inboundLeg{"payer-coverage", "pas-subscribe-response", pastopic.SubscribeLeg}
 
@@ -69,8 +70,8 @@ var pasTopic subscription.Topic = pastopic.Topic{}
 // pasSubscribeRecipient is the PAS topic's subscribe leg on a payer's
 // gateway: its Subscription endpoint is reached through the payer's
 // Subscription responder, under the PAS endpoint's certificate tag, and the
-// provider is held by the identifiers the registry attests for it, with no
-// header of the network's on the forward.
+// provider is held by the identifiers the registry attests for it, as the
+// leg states it (requesterstatement.go).
 var pasSubscribeRecipient = subscribeRecipient{
 	topic:   pasTopic,
 	inbound: legPASSubscriptionSubscribeInbound,
@@ -78,8 +79,8 @@ var pasSubscribeRecipient = subscribeRecipient{
 		return st.pasSubscribe, st.pasSubscription
 	},
 	endpoint: endpointcert.PayerPAS,
-	subscriber: func(g *Gateway, provider string) (subscription.Holder, string) {
-		return providerHolder(provider, g.attestedProviderIDs(provider)), ""
+	subscriber: func(provider requesterStatement) subscription.Holder {
+		return providerHolder(provider.id, provider.providerIDs)
 	},
 	refusals: subscribeRefusals{
 		notTaken:       refusalPASSubscribeNotTaken,
@@ -141,7 +142,13 @@ func newPASSubscriptionState(cfg Config) (*nativeResponder, *cdexSubscriptionSta
 	}
 	opts := append([]NativeOption{WithUpstreamParty("payer"), WithBackendDeadline(cdexTaskDeadline)}, cfg.PayerSubscriptionOptions...)
 	responder := NewNativeResponder(cfg.PayerSubscriptionClient, base.String(), cfg.Clock, opts...)
-	return responder, &cdexSubscriptionState{client: cfg.PayerSubscriptionClient, base: base, keys: keys}, nil
+	// Every call reaches the payer's system under the participant client's
+	// redirect rules, whatever client the gateway is given: a hop to another
+	// origin carries no header the gateway sets for the payer's system, the
+	// provider's statement (RequesterHeader) and the configured backend
+	// headers among them, and a request other than a read is not sent there.
+	client := smartauth.ParticipantClientWith(cfg.PayerSubscriptionClient, responder.backendHeaders)
+	return responder, &cdexSubscriptionState{client: client, base: base, keys: keys}, nil
 }
 
 // PASSubscriptionUnsupportedEvent is the observer event a payer's gateway

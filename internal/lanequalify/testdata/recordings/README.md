@@ -1,10 +1,23 @@
 # Validator lane recordings
 
-What a real HAPI validator lane answered, through an exact-bytes recording proxy. The warm
-recordings were captured on 2026-10-19 from three local HAPI FHIR 8.12.0 validator lanes, one each
-for the 2.0, 2.1 and 2.2 contract lines, each freshly restarted, once the PDex IG had left the
-lanes. The metadata and error recordings are the 2026-09-26 capture from HAPI FHIR 8.10.0 lanes,
-which also loaded the PDex IG; nothing in them names it.
+What a real HAPI validator lane answered. The warm and error recordings were captured again on
+2026-11-28 from three local HAPI FHIR 9.0.0 validator lanes (`hapiproject/hapi` `v9.0.0-1`), one
+each for the 2.0, 2.1 and 2.2 contract lines, each freshly restarted: each recording's own
+requests, re-sent in recorded order by a replay script (the warm-up corpus first, on the fresh
+lane), with the answers kept as the lane sent them. The earlier captures were through an
+exact-bytes recording proxy: the warm recordings on 2026-10-19 from HAPI FHIR 8.12.0 lanes, once
+the PDex IG had left the lanes, and the error recordings on 2026-09-26 from HAPI FHIR 8.10.0 lanes.
+The HAPI FHIR 9.0 answers differ from those in the engine's own reporting only, and no status
+changes: a code system the lane cannot check comes as one `UNKNOWN_CODESYSTEM` issue (HAPI FHIR 8
+passed it through as `Terminology_PassThrough_TX_Message`, with `Terminology_TX_NoValid_1_CC`
+beside it under a required binding); a profile no-match summary quotes the new message; a US Core
+extensible-binding miss on such a coding is no longer reported (a warning); a required code value
+outside its value set (the DTR information-origin code) comes as `Terminology_TX_NoValid_16`
+without the terminology service's `Unknown code` verdict passed through beside it; issue
+positions; and, in the error recordings, the JSON parser's wording inside `HAPI-0450`. The metadata recordings are still the 2026-09-26 capture from HAPI FHIR 8.10.0 lanes,
+which also loaded the PDex IG (nothing in them names it): the HAPI FHIR 9.0.0 lanes' answer
+differs from them only in the statement's generated `id`, its build `date` and
+`software.version`, which no client reads.
 Each lane runs the digest-pinned engine and backported WAR the Smart Gateway's
 `deploy/validator` builds on, loaded with its line's IG closure and the shared validation-support
 package. No participant or patient data.

@@ -8,7 +8,7 @@ import (
 )
 
 func TestControlledChildUsesActualOwnedLaunch(t *testing.T) {
-	args := []string{"--class-path", "/app/main.war", "-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes", "org.springframework.boot.loader.PropertiesLauncher", "literal space", "$literal;unchanged", "--server.address=127.0.0.1", "--server.port=18080"}
+	args := []string{"--class-path", "/app/main.war", "-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes", "org.springframework.boot.loader.launch.PropertiesLauncher", "literal space", "$literal;unchanged", "--server.address=127.0.0.1", "--server.port=18080"}
 	if address, err := controlledAddress(args); err != nil || address != "127.0.0.1:18080" {
 		t.Fatalf("%s %v", address, err)
 	}

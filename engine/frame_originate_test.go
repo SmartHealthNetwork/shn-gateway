@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -769,5 +770,30 @@ func TestAGatedChainIsNotPlanned_TheSubmissionIsCarried(t *testing.T) {
 				t.Fatalf("default: %d %q %v, %d Hub hits, events %v; want the submission carried at 2.0 and the carry recorded", status, msg, err, env.routeHitCount(), kinds)
 			}
 		})
+	}
+}
+
+// A provider's gateway writes a payer's error answer with the headers its
+// frame states, each that can be written, and records the others; the bytes
+// and the status are the payer's.
+func TestRelayOriginationError_WritesTheRecipientsAnswerHeaders(t *testing.T) {
+	body := []byte(`{"resourceType":"OperationOutcome"}`)
+	x := &exchangeRecorder{}
+	rec := httptest.NewRecorder()
+	re := &RelayError{Status: http.StatusServiceUnavailable, Body: body, ContentType: "application/fhir+json", leg: "pas-claim", Headers: map[string]string{
+		shnsdk.FrameHeaderRetryAfter: "120", shnsdk.FrameHeaderLastModified: "yesterday", shnsdk.FrameHeaderETag: "a\r\nSet-Cookie: x",
+	}}
+	if !(&Gateway{}).relayOriginationError(&exchangeWriter{ResponseWriter: rec, x: x}, re) {
+		t.Fatal("not written")
+	}
+	if rec.Code != http.StatusServiceUnavailable || !bytes.Equal(rec.Body.Bytes(), body) {
+		t.Fatalf("%d %q", rec.Code, rec.Body.Bytes())
+	}
+	if rec.Header().Get("Retry-After") != "120" || rec.Header().Get("Last-Modified") != "yesterday" ||
+		rec.Header().Get("ETag") != "" || rec.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("headers %v", rec.Header())
+	}
+	if !slices.Equal(x.rec.AnswerHeadersNotCarried, []string{"ETag:" + AnswerHeaderValueNotCarriable}) {
+		t.Fatalf("recorded %v", x.rec.AnswerHeadersNotCarried)
 	}
 }

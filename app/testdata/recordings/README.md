@@ -1,12 +1,21 @@
 # Validator lane recordings (default-lane qualification, certification warm-up)
 
-What a real HAPI validator lane answered, through an exact-bytes recording proxy, from three local
-validator lanes, one each for the 2.0, 2.1 and 2.2 contract lines. The `asked` recordings were
-captured on 2026-10-19 from HAPI FHIR 8.12.0 lanes, once the PDex IG had left the lanes; their
-requests were sent by the Kit's copy of the qualifier (`kit/validatorwarm`), which the platform
-repository fences byte-identical to the gateway's. The `certify-warm` recordings are the 2026-09-27
-capture from HAPI FHIR 8.10.0 lanes, their request-bundle exchange captured again on 2026-10-06 the
-same way when that bundle changed.
+What a real HAPI validator lane answered, from three local validator lanes, one each for the 2.0,
+2.1 and 2.2 contract lines. Every recording here was captured again on 2026-11-28 from HAPI FHIR
+9.0.0 lanes (`hapiproject/hapi` `v9.0.0-1`): its own requests re-sent in recorded order by a replay
+script, the answers kept as the lane sent them. The earlier captures were through an exact-bytes
+recording proxy: the `asked` recordings on 2026-10-19 from HAPI FHIR 8.12.0 lanes, once the PDex IG
+had left the lanes, their requests sent by the Kit's copy of the qualifier (`kit/validatorwarm`),
+which the platform repository fences byte-identical to the gateway's; the `certify-warm` recordings
+on 2026-09-27 from HAPI FHIR 8.10.0 lanes, their request-bundle exchange captured again on
+2026-10-06 the same way when that bundle changed. The HAPI FHIR 9.0 answers differ from those in
+the engine's own reporting only, and no status changes: a code system the lane cannot check comes
+as one `UNKNOWN_CODESYSTEM` issue (HAPI FHIR 8 passed it through as
+`Terminology_PassThrough_TX_Message`, with `Terminology_TX_NoValid_1_CC` beside it under a required
+binding); a profile no-match summary quotes the new message; a US Core extensible-binding miss on
+such a coding is no longer reported (a warning); a required code value outside its value set (the
+DTR information-origin code) comes as `Terminology_TX_NoValid_16` without the terminology service's
+`Unknown code` verdict passed through beside it; issue positions.
 Each lane runs the digest-pinned engine and backported WAR the Smart Gateway's
 `deploy/validator` builds on, loaded with its line's IG closure and the shared validation-support
 package. The requests are the validator code's own: the default-lane qualifier (as above) and the

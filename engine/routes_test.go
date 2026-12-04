@@ -289,11 +289,14 @@ func TestRoutes_NoRoleMountsItsPinnedSet(t *testing.T)        { roleMountsItsPin
 func TestRoutes_AnUnknownRoleMountsItsPinnedSet(t *testing.T) { roleMountsItsPinnedSet(t, "unknown") }
 
 // roleMountsItsPinnedSet holds role's mounted routes to its pinned set under
-// every condition.
+// every condition. The candidates are the same under every condition, so they
+// are built once: built per condition, they cost each role test about 4.2M
+// wantRoutes calls.
 func roleMountsItsPinnedSet(t *testing.T, role string) {
 	t.Parallel()
+	known := everyKnownRoute()
 	for _, c := range everyRouteCondition() {
-		got := mountedRoutes(routeGateway(role, c).routes(), everyKnownRoute())
+		got := mountedRoutes(routeGateway(role, c).routes(), known)
 		if want := wantRoutes(role, c); !slices.Equal(got, want) {
 			t.Errorf("role %q under %s mounts\n  %v\nwant\n  %v", role, c, got, want)
 		}

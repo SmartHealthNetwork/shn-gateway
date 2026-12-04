@@ -1101,13 +1101,23 @@ func (g *Gateway) bindSubjectRecorded(ctx context.Context, member string, payloa
 // bindSubjectHeld is bindSubjectRecorded, also reporting whether the system of
 // record holds the member (held) or the identifier was derived.
 func (g *Gateway) bindSubjectHeld(ctx context.Context, member string, payload, subject []byte, unidentifiable int, message bool) (pci string, held bool, status int, msg string, recorded bool) {
+	pci, held, status, msg, recorded, _ = g.bindSubjectOptIn(ctx, member, payload, subject, unidentifiable, message)
+	return pci, held, status, msg, recorded
+}
+
+// bindSubjectOptIn is bindSubjectHeld also telling apart the one refusal of
+// the binding a participant opts into: a member its system of record does
+// not hold, where it requires known members (optIn). A leg with network
+// rules still to judge holds that refusal behind them, as its other opt-in
+// checks (conformantPASBind).
+func (g *Gateway) bindSubjectOptIn(ctx context.Context, member string, payload, subject []byte, unidentifiable int, message bool) (pci string, held bool, status int, msg string, recorded, optIn bool) {
 	// A member that names no one (blank, or "Patient/" with no id) is the
 	// request's: refused on authority, as every route refuses it
 	// (subjectBindingFailure), before anything is read.
 	if memberNamesNoOne(member) {
 		involvedCollectorFrom(ctx).bindingRead("", false, false, errMemberNamesNoOne)
 		status, msg := subjectBindingFailure(ctx, errMemberNamesNoOne)
-		return "", false, status, msg, true
+		return "", false, status, msg, true, false
 	}
 	pci, held, found, readErr := g.resolveBindingSubject(ctx, member, payload, subject, false, message)
 	// The binding's course, for the answer's summary: failed, no member
@@ -1121,7 +1131,7 @@ func (g *Gateway) bindSubjectHeld(ctx context.Context, member string, payload, s
 		if unident {
 			status = unidentifiable
 		}
-		return "", false, status, msg, unident || errors.Is(readErr, errRequestPatientsUnreadable)
+		return "", false, status, msg, unident || errors.Is(readErr, errRequestPatientsUnreadable), false
 	}
 	if !found || pci == "" {
 		// A member not held is refused only by a participant that requires
@@ -1134,11 +1144,11 @@ func (g *Gateway) bindSubjectHeld(ctx context.Context, member string, payload, s
 		// platform repository; it is not a choice of no rule.
 		if !found && g.cfg.RequireKnownMembers {
 			exchangeOf(ctx).refusing(RefusalConformance)
-			return "", false, http.StatusBadRequest, "unknown member", true
+			return "", false, http.StatusBadRequest, "unknown member", true, true
 		}
-		return "", false, http.StatusBadRequest, "unknown member", false
+		return "", false, http.StatusBadRequest, "unknown member", false, false
 	}
-	return pci, held, 0, "", false
+	return pci, held, 0, "", false, false
 }
 
 // SubjectBindingDiffersEvent is the observer event a payer leg raises when its

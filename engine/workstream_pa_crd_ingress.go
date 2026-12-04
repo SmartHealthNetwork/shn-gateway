@@ -389,7 +389,7 @@ type prefetchObtained struct {
 //     participant turns the read off, Config.FHIRServerRead) in two cases
 //     only, both to route by: when the request carries no coverage and the
 //     system of record names no patient for the member (a Coverage search
-//     and at most one payor Organization read, whose records routing used
+//     and up to five payor Organization reads, whose records routing used
 //     are then carried as prefetch.coverage, E-07, because the strip leaves
 //     the payer no way to read them; the request is built once it is routed,
 //     carryFHIRServerCoverage), and, only to route and never carried, when a
@@ -397,7 +397,7 @@ type prefetchObtained struct {
 //     Organization by reference alone and nothing the request carries
 //     resolves it, for any member, unless fhirServer is the system of record's own FHIR base and that system
 //     names the patient by context.patientId and holds the Organization (one
-//     Organization read; sentPayorResolver).
+//     read of each such Organization, up to five; sentPayorResolver).
 //   - Every prefetch member the request carries (a resource, a Bundle or
 //     null), advertised or not, is kept exactly, after the patient fence.
 //     All of them are fenced before anything is obtained.
@@ -1219,9 +1219,9 @@ const sentPayorReason = "payor Organization of the coverage the EHR sent"
 // context.patientId; a fhirServer at another base is never answered from the
 // system of record. Otherwise, or when the system of record holds no such
 // Organization, it is read once on the request's own fhirServer with its own
-// fhirAuthorization, within the fhirServer budget (fhirServerPayor; a second
-// Organization is refused). A reference written on another server, versioned,
-// with a fragment, a leading slash or a dot segment is never read
+// fhirAuthorization, within the fhirServer budget (fhirServerPayor; more than
+// five Organizations are refused). A reference written on another server,
+// versioned, with a fragment, a leading slash or a dot segment is never read
 // (payorOrganizationID). *unresolved
 // classifies the last reference asked, when nothing resolved it, by the
 // remedy that would (classifyUnresolvedPayor: "Organization/<id>", an

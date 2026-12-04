@@ -109,8 +109,10 @@ type ExchangeRecord struct {
 	// (RefusalParties, RefusalRules); empty unless Outcome is ExchangeRefused.
 	// A facility's or a PHG's gateway refusing an inbound leg is recorded as
 	// ExchangeOther. RefusalLimit is recorded for a coverage-eligibility batch
-	// over its bound (maxEligibilityBatch), and from v0.58.0 the gateway records an
-	// Authorization Framework denial as RefusalAuthority, whatever its reason.
+	// over its bound (maxEligibilityBatch) and, from v1.18.0, a DTR
+	// questionnaire-package request past the relay's carrying limits; from
+	// v0.58.0 the gateway records an Authorization Framework denial as
+	// RefusalAuthority, whatever its reason.
 	RefusedBy, Rule string
 	// RefusalStage is where a fidelity refusal (Rule RefusalFidelity) was
 	// made (recording.RefusalStages): recording.RefusalStageBuild, SHN
@@ -1696,7 +1698,12 @@ var hubRules = map[string]string{
 	"authz token verification failed":            RefusalAuthority,
 	"authz token's patient does not fit the leg": RefusalAuthority,
 	"response leg authorization failed":          RefusalAuthority,
-	"replay detected":                            RefusalReplay,
+	// A token naming the custodian whose records it discloses is for that
+	// custodian alone (docs/PARTICIPANT_PROTOCOL.md, the token's custodian).
+	"authz token's custodian is not the recipient":                     RefusalAuthority,
+	"an involved patient's authz token names another custodian":        RefusalAuthority,
+	"authz token names a custodian on a leg that is not consent-gated": RefusalAuthority,
+	"replay detected": RefusalReplay,
 	// Routing, and transient: the network cannot carry this body right now.
 	"large envelope budget exhausted":        RefusalRouting,
 	"stale or future timestamp":              RefusalReplay,

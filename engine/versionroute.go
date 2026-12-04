@@ -88,9 +88,10 @@ func sortedTokens(contract string, lines map[string]bool) []string {
 //     (INTERSECTION-ONLY, deliberately). The
 //     reachability arms (native-reach, then a transform chain) live ONE
 //     LAYER UP, in the route layer (legRoute / selectLegRoute, lineselect.go),
-//     never inside this function — two verified callers (OriginateLeg's
-//     empty-ProfileID fallback, gateway.go, and native.go's foreign-forward
-//     filter) must keep intersection-only semantics (the caller×arm
+//     never inside this function — its verified callers (OriginateLeg's
+//     empty-ProfileID fallback, gateway.go, the PAS ingress's selection it
+//     hands OriginateLeg, both through selectLegToken, and native.go's
+//     foreign-forward filter) must keep intersection-only semantics (the caller×arm
 //     matrix), so widening THIS function would silently change their
 //     behavior too. selectLegLine is the arms' home; this stays the pure,
 //     narrow intersection predicate every caller can still rely on.

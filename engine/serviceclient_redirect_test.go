@@ -178,3 +178,25 @@ func TestServiceValidatorWritesOnlyAnUnpolicedValidator(t *testing.T) {
 	var nilOp *shnsdk.OperationValidator
 	serviceValidator(nilOp)
 }
+
+// The Hub requester binding, a POST carrying the holder assertion for the
+// Hub, follows no redirect on the client it is sent on (hubClient, over the
+// plain Client an embedding program passes): the redirect is the Hub's answer, its
+// status returned as written, never a send to the Location; the other origin
+// and path receive nothing, so never the assertion.
+func TestRequesterBindingFollowsNoRedirect(t *testing.T) {
+	for _, c := range redirecttest.Cases() {
+		t.Run(c.Name, func(t *testing.T) {
+			f := redirecttest.Serve(t, c)
+			g := &Gateway{cfg: Config{HubURL: f.URL, Client: f.Client}}
+			status, _, wrote, err := g.postRequesterBinding(context.Background(), g.hubClient(), []byte(`{}`), "assertion")
+			if err != nil || status != c.Code || !wrote {
+				t.Fatalf("status %d, written %v, err %v: want the redirect's %d as the Hub's answer", status, wrote, err, c.Code)
+			}
+			if n := f.Hits.Load(); n != 1 {
+				t.Fatalf("the Hub was asked %d times, want once", n)
+			}
+			f.NotFollowed(t)
+		})
+	}
+}

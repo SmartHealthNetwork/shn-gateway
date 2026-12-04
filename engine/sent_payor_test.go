@@ -739,14 +739,12 @@ func TestDTRIngressResolvesASentBarePayorThroughTheSystemOfRecord(t *testing.T) 
 					other := ehrParams(`{"name":"coverage","resource":`+sentBareCoverage(prefetchMember, ref)+`}`, dtrQuestionnaire)
 					env, rec := dtrIngressRowWith(t, s, other, level, enrich)
 					refusedWith(t, env, rec, http.StatusUnprocessableEntity, want)
-					// Under the opt-in the one read is the Patient appended
-					// (E-05); never the payor.
-					var wantRead []string
-					if enrich {
-						wantRead = []string{"Patient/" + prefetchSoRID}
-					}
-					if searched, read := s.calls(); !slices.Equal(read, wantRead) || len(searched) != 0 {
-						t.Fatalf("system of record read %v, searched %v; want read %v, no search", read, searched, wantRead)
+					// Nothing is read: never the payor, and, under the opt-in,
+					// not the Patient either, since a request refused on
+					// routing is filled with nothing (E-05 waits for the
+					// network rules).
+					if searched, read := s.calls(); len(read) != 0 || len(searched) != 0 {
+						t.Fatalf("system of record read %v, searched %v; want nothing read or searched", read, searched)
 					}
 				})
 			}
@@ -754,14 +752,15 @@ func TestDTRIngressResolvesASentBarePayorThroughTheSystemOfRecord(t *testing.T) 
 	}
 	// Under the opt-in, a held member whose system of record lacks the
 	// Organization is refused with the remedy too, at every level, after
-	// reading the Patient appended (E-05) and the payor.
+	// reading the payor alone: the Patient (E-05) is not read for a request
+	// refused on routing.
 	for _, level := range allLevels {
 		t.Run("opt-in, held, no such Organization/"+level.String(), func(t *testing.T) {
 			s := newPrefetchSoR()
 			env, rec := dtrIngressRowWith(t, s, body, level, true)
 			refusedWith(t, env, rec, http.StatusUnprocessableEntity, noPayerSendPayor)
-			if searched, read := s.calls(); !slices.Equal(read, []string{"Patient/" + prefetchSoRID, "Organization/o1"}) || len(searched) != 0 {
-				t.Fatalf("system of record read %v, searched %v; want the Patient and the payor read, no search", read, searched)
+			if searched, read := s.calls(); !slices.Equal(read, []string{"Organization/o1"}) || len(searched) != 0 {
+				t.Fatalf("system of record read %v, searched %v; want the payor read alone, no search", read, searched)
 			}
 		})
 	}
@@ -816,8 +815,10 @@ func TestSentBarePayorResolvesThroughTheSystemOfRecordUnderTheOptIn(t *testing.T
 			if rec.Code != http.StatusOK || env.routeHitCount() != 1 {
 				t.Fatalf("answer %d %s", rec.Code, rec.Body.String())
 			}
-			if searched, read := s.calls(); !slices.Equal(read, []string{"Patient/" + prefetchSoRID, "Organization/o1"}) || len(searched) != 0 {
-				t.Fatalf("system of record read %v, searched %v; want the Patient appended and the payor, no search", read, searched)
+			// The payor is read to route by first; the Patient appended
+			// (E-05) once the request is routed.
+			if searched, read := s.calls(); !slices.Equal(read, []string{"Organization/o1", "Patient/" + prefetchSoRID}) || len(searched) != 0 {
+				t.Fatalf("system of record read %v, searched %v; want the payor and then the Patient appended, no search", read, searched)
 			}
 			_, sent := sentOperation(t, env)
 			k := bytes.LastIndex(body, []byte("\n  ]"))

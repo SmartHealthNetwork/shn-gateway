@@ -16,6 +16,9 @@ type RelayError struct {
 	// ContentType is the framed answer's allowlisted Content-Type (empty when the
 	// frame carried none); origination/ingress relay writers use it verbatim.
 	ContentType string
+	// Headers are the answer headers the frame states (answerHeaderNames), as
+	// they came: the recipient's own, of its application error.
+	Headers map[string]string
 	// leg is the leg the answer came back on.
 	leg string
 }

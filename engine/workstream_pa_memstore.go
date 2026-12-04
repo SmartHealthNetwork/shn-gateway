@@ -23,7 +23,7 @@ import (
 
 // newMemState: the PA workstream's state in an in-memory Store.
 func (paWorkstream) newMemState() memState {
-	return &memPAState{ledger: newMemPendLedger(), continuations: NewMemContinuations(), cdexRequests: NewMemCDexRequests()}
+	return &memPAState{ledger: newMemPendLedger(), continuations: NewMemContinuations(), cdexRequests: NewMemCDexRequests(), dtrIssuers: NewMemDTRIssuers()}
 }
 
 // memPAState is the PA workstream's state in one in-memory Store. The ledger
@@ -36,6 +36,10 @@ type memPAState struct {
 	// cdexRequests is the record of the attachment requests this gateway
 	// carried (workstream_pa_cdex_pairing.go), with its own mutex.
 	cdexRequests *MemCDexRequests
+	// dtrIssuers is the record of which payer issued each questionnaire
+	// canonical this gateway carried (workstream_pa_dtr_issuer.go), with its
+	// own mutex.
+	dtrIssuers *MemDTRIssuers
 }
 
 // reset clears the ledger, then the continuation store. The continuation store
@@ -45,6 +49,7 @@ func (s *memPAState) reset() {
 	s.ledger.reset()
 	s.continuations.ResetContinuations()
 	s.cdexRequests.resetCDexRequests()
+	s.dtrIssuers.resetDTRIssuers()
 }
 
 // claimUpdates: the ledger serves the Store seam's claim-update methods.
@@ -73,6 +78,9 @@ func (paWorkstream) checkStore(s Store) error {
 	}
 	if m := partialCDexRequestStore(s); m != "" {
 		return fmt.Errorf("the configured Store %T declares %s but not the whole CDexRequestStore, and embeds an in-memory Store whose own record would answer in its place: implement every CDexRequestStore method", s, m)
+	}
+	if m := partialDTRIssuerStore(s); m != "" {
+		return fmt.Errorf("the configured Store %T declares %s but not the whole DTRIssuerStore, and embeds an in-memory Store whose own record would answer in its place: implement every DTRIssuerStore method", s, m)
 	}
 	return nil
 }
@@ -110,6 +118,12 @@ type (
 	cdexLookupRequest interface {
 		LookupCDexRequest(CDexRequestKey) (CDexRequestRecord, CDexRequestLookup, error)
 	}
+	dtrRecordIssuer interface {
+		RecordDTRIssuers([]DTRIssuerKey, DTRIssuerRecord) error
+	}
+	dtrLookupIssuer interface {
+		LookupDTRIssuer(DTRIssuerKey) (DTRIssuerRecord, DTRIssuerLookup, error)
+	}
 )
 
 var (
@@ -143,6 +157,14 @@ var (
 		cdexRecordRequest
 		cdexLookupRequest
 	} = CDexRequestStore(nil)
+	_ DTRIssuerStore = interface {
+		dtrRecordIssuer
+		dtrLookupIssuer
+	}(nil)
+	_ interface {
+		dtrRecordIssuer
+		dtrLookupIssuer
+	} = DTRIssuerStore(nil)
 )
 
 // partialPendLedger is the first PendLedger method s declares when it is not
@@ -580,4 +602,19 @@ func (l *memPendLedger) maybePurgeLocked() {
 		l.deleteLocked(k)
 		purged++
 	}
+}
+
+// partialDTRIssuerStore is the first DTRIssuerStore method s declares when it
+// is not the whole DTRIssuerStore, or "".
+func partialDTRIssuerStore(s Store) string {
+	if _, whole := s.(DTRIssuerStore); whole {
+		return ""
+	}
+	switch {
+	case implements[dtrRecordIssuer](s):
+		return "RecordDTRIssuers"
+	case implements[dtrLookupIssuer](s):
+		return "LookupDTRIssuer"
+	}
+	return ""
 }

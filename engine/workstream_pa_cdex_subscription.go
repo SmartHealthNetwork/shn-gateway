@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/SmartHealthNetwork/shn-gateway/connectors/smartauth"
 	"github.com/SmartHealthNetwork/shn-gateway/engine/relay"
 	"github.com/SmartHealthNetwork/shn-gateway/internal/endpointcert"
 	"github.com/SmartHealthNetwork/shn-gateway/pa/cdexroute"
@@ -159,7 +160,12 @@ func newCDexSubscriptionState(cfg Config) (*cdexSubscriptionState, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gateway: ProviderCDexSubscriptionScope (PROVIDER_CDEX_SUBSCRIPTION_SCOPE): the notification keys cannot be derived from this gateway's identity: %w", err)
 	}
-	return &cdexSubscriptionState{client: cfg.ProviderCDexSubscriptionClient, base: base, keys: keys}, nil
+	// Every call reaches the provider's system under the participant client's
+	// redirect rules, whatever client the gateway is given: a hop to another
+	// origin carries no header the gateway sets for the provider's system,
+	// the payer's statement (RequesterHeader) among them, and a request other
+	// than a read is not sent there.
+	return &cdexSubscriptionState{client: smartauth.ParticipantClient(cfg.ProviderCDexSubscriptionClient), base: base, keys: keys}, nil
 }
 
 // cdexSubscriptionLocation is the subscriptionLocation the notifier's gateway
@@ -203,9 +209,8 @@ var cdexSubscribeRecipient = subscribeRecipient{
 		return st.cdexTask, st.cdexSubscription
 	},
 	endpoint: endpointcert.CDexTask,
-	subscriber: func(g *Gateway, payer string) (subscription.Holder, string) {
-		ids := g.attestedPayerIDs(payer)
-		return payerHolder(payer, ids), requesterHeaderValue(payer, ids)
+	subscriber: func(payer requesterStatement) subscription.Holder {
+		return payerHolder(payer.id, payer.payerIDs)
 	},
 	refusals: subscribeRefusals{
 		notTaken:       refusalCDexSubscribeNotTaken,

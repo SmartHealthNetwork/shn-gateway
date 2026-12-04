@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -140,7 +141,7 @@ func TestParseNextQuestionResponse_Rejections(t *testing.T) {
 		t.Fatalf("faithful answer: err=%v items=%d", err, len(items))
 	}
 	for _, tc := range []struct{ name, body, want string }{
-		{"package-parameters", `{"resourceType":"Parameters","parameter":[{"name":"packagebundle","resource":{"resourceType":"Bundle","type":"collection"}}]}`, "no questionnaire-response parameter"},
+		{"package-parameters", `{"resourceType":"Parameters","parameter":[{"name":"packagebundle","resource":{"resourceType":"Bundle","type":"collection"}}]}`, "no QuestionnaireResponse parameter"},
 		{"bare-bundle", `{"resourceType":"Bundle","type":"collection","entry":[]}`, "want Parameters"},
 		{"not-a-qr", `{"resourceType":"Parameters","parameter":[{"name":"questionnaire-response","resource":{"resourceType":"Questionnaire"}}]}`, "not a QuestionnaireResponse"},
 		{"no-contained", `{"resourceType":"Parameters","parameter":[{"name":"questionnaire-response","resource":{"resourceType":"QuestionnaireResponse","status":"in-progress"}}]}`, "no contained Questionnaire"},
@@ -310,4 +311,63 @@ func TestNextQuestion_FramedWhenCapable(t *testing.T) {
 			t.Fatalf("%d %s, route hits %d", status, msg, env.routeHitCount())
 		}
 	})
+}
+
+// The rounds a provider's gateway drives itself read the payer's answer under
+// each name a DTR line or SDC publishes, and the deployed reference payer's, or
+// bare; an answer under two of them can be read two ways and is refused.
+func TestNextQuestion_AnswerUnderEveryName(t *testing.T) {
+	const subject = "Patient/MBR-COVERED"
+	reqQR := []byte(`{"resourceType":"QuestionnaireResponse","status":"in-progress","subject":{"reference":"` + subject + `"}}`)
+	answerQR, err := json.Marshal(map[string]any{
+		"resourceType": "QuestionnaireResponse", "status": "in-progress",
+		"subject":   map[string]string{"reference": subject},
+		"contained": []map[string]any{{"resourceType": "Questionnaire", "id": nextQuestionContainedID, "item": rawItems(t, adaptiveTree(t, "1", "3"))}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	under := func(names ...string) []byte {
+		if len(names) == 0 {
+			return answerQR
+		}
+		params := make([]map[string]any, len(names))
+		for i, n := range names {
+			params[i] = map[string]any{"name": n, "resource": json.RawMessage(answerQR)}
+		}
+		raw, err := json.Marshal(map[string]any{"resourceType": "Parameters", "parameter": params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	round := func(t *testing.T, answer []byte) ([]json.RawMessage, int, string) {
+		t.Helper()
+		env := newInProcessExchange(t)
+		declareFramedDTR(t, env, true)
+		route, err := env.originator.selectLegLine(env.payerID, "dtr-questionnaire-fetch", "corr-0", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.payerReturns(LegResult{Response: testResponse(answer)})
+		res := crdDtrResult{recipient: env.payerID, pci: "pci-covered", patientRef: subject, dtrLine: shnsdk.LineOf(route.Token)}
+		items, status, msg, _ := env.originator.nextQuestionLeg(context.Background(), env.req, res, testAdaptiveCanonical, reqQR)
+		return items, status, msg
+	}
+	for _, names := range [][]string{{"out"}, {"questionnaire-response-out"}, {"return"}, {"questionnaire-response"}, nil} {
+		t.Run(fmt.Sprintf("under %q", names), func(t *testing.T) {
+			items, status, msg := round(t, under(names...))
+			if status != 0 || len(items) != 2 {
+				t.Fatalf("%d %s: %d items", status, msg, len(items))
+			}
+		})
+	}
+	for _, names := range [][]string{{"out", "return"}, {"return", "return"}} {
+		t.Run(fmt.Sprintf("read two ways under %q", names), func(t *testing.T) {
+			_, status, msg := round(t, under(names...))
+			if want := "next-question response is not a questionnaire-response: " + msgNextQuestionAnswerTwoWays; status != http.StatusBadGateway || msg != want {
+				t.Fatalf("%d %s, want 502 %s", status, msg, want)
+			}
+		})
+	}
 }

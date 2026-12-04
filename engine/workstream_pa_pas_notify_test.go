@@ -135,15 +135,21 @@ func TestPASNotify_TheDecisionNotificationsChecks(t *testing.T) {
 	strictOnly := map[ConformanceEnforcement]bool{EnforcementStrict: true}
 	structuralUp := map[ConformanceEnforcement]bool{EnforcementStructural: true, EnforcementStrict: true}
 	for name, r := range map[string]row{
-		"control: a relative reference":           {body: one("Patient/p1")},
-		"control: an absolute reference":          {body: one(decisionBase + "/Patient/p1")},
-		"control: a reference no entry resolves":  {body: contentEvent(decision("collection", withRequest(decisionCR("cr1", "Patient/p9", pasProviderNPI))))},
-		"control: a bare ClaimResponse":           {body: contentEvent(strings.TrimSuffix(strings.SplitN(decisionCR("cr1", "Patient/p1", pasProviderNPI), `"resource":`, 2)[1], "}"))},
-		"another provider's receiver code":        {body: contentEvent(decision("collection", decisionCR("cr1", "Patient/p1", "1111111111"), decisionPatient("p1"))), status: http.StatusForbidden, rule: RefusalAuthority, reason: errPASNotifyNotSubscribers},
-		"no receiver code":                        {body: contentEvent(decision("collection", decisionCR("cr1", "Patient/p1"), decisionPatient("p1"))), status: http.StatusForbidden, rule: RefusalAuthority, reason: errPASNotifyNotSubscribers},
-		"a ClaimResponse naming no patient":       {body: contentEvent(decision("collection", strings.Replace(decisionCR("cr1", "Patient/p1", pasProviderNPI), `"patient":{"reference":"Patient/p1"},`, "", 1))), status: http.StatusUnprocessableEntity, rule: RefusalAuthority, reason: errPASNotifyNoPatient},
-		"the bound Patient's entry defective":     {body: contentEvent(decision("collection", decisionCR("cr1", "Patient/p1", pasProviderNPI), strings.Replace(decisionPatient("p1"), `"id":"p1"`, `"id":"p2"`, 1))), status: http.StatusUnprocessableEntity, rule: RefusalAuthority, reason: errPASNotifyNoPatient},
-		"over the limit the gateway binds within": {body: contentEvent(decision("collection", many...)), status: http.StatusUnprocessableEntity, rule: RefusalAuthority, reason: errPASNotifyOverLimit},
+		"control: a relative reference":          {body: one("Patient/p1")},
+		"control: an absolute reference":         {body: one(decisionBase + "/Patient/p1")},
+		"control: a reference no entry resolves": {body: contentEvent(decision("collection", withRequest(decisionCR("cr1", "Patient/p9", pasProviderNPI))))},
+		"control: a bare ClaimResponse":          {body: contentEvent(strings.TrimSuffix(strings.SplitN(decisionCR("cr1", "Patient/p1", pasProviderNPI), `"resource":`, 2)[1], "}"))},
+		"another provider's receiver code":       {body: contentEvent(decision("collection", decisionCR("cr1", "Patient/p1", "1111111111"), decisionPatient("p1"))), status: http.StatusForbidden, rule: RefusalAuthority, reason: errPASNotifyNotSubscribers},
+		"control: no receiver code (N6 revised)": {body: contentEvent(decision("collection", decisionCR("cr1", "Patient/p1"), decisionPatient("p1")))},
+		// Content with no decision names no receiver to check, and no patient
+		// for the leg's token and audit record: the bind refuses it.
+		"no ClaimResponse": {body: contentEvent(decision("collection", decisionPatient("p1"))), status: http.StatusUnprocessableEntity, rule: RefusalAuthority, reason: errPASNotifyNoPatient},
+		// Both checks would refuse it; the receiver check runs first, so its
+		// reason is the one recorded.
+		"another provider's receiver code and no patient": {body: contentEvent(decision("collection", strings.Replace(decisionCR("cr1", "Patient/p1", "1111111111"), `"patient":{"reference":"Patient/p1"},`, "", 1))), status: http.StatusForbidden, rule: RefusalAuthority, reason: errPASNotifyNotSubscribers},
+		"a ClaimResponse naming no patient":               {body: contentEvent(decision("collection", strings.Replace(decisionCR("cr1", "Patient/p1", pasProviderNPI), `"patient":{"reference":"Patient/p1"},`, "", 1))), status: http.StatusUnprocessableEntity, rule: RefusalAuthority, reason: errPASNotifyNoPatient},
+		"the bound Patient's entry defective":             {body: contentEvent(decision("collection", decisionCR("cr1", "Patient/p1", pasProviderNPI), strings.Replace(decisionPatient("p1"), `"id":"p1"`, `"id":"p2"`, 1))), status: http.StatusUnprocessableEntity, rule: RefusalAuthority, reason: errPASNotifyNoPatient},
+		"over the limit the gateway binds within":         {body: contentEvent(decision("collection", many...)), status: http.StatusUnprocessableEntity, rule: RefusalAuthority, reason: errPASNotifyOverLimit},
 		// An unreadable entry bears on the binding exactly when the
 		// binding's own reader, given the decision as sent, binds otherwise:
 		// a Coverage that makes the member a party there leaves whether its

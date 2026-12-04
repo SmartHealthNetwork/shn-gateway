@@ -603,40 +603,51 @@ func (g *Graph) Resolve(ref string, owner *Entry, contained map[string]map[strin
 		}
 		return "names no resource contained in " + owner.Label()
 	}
+	_, why := g.Target(ref, owner)
+	return why
+}
+
+// Target is the entry ref, written inside owner, names by Resolve's rules,
+// or nil and why it names none. A reference to a contained resource ("#id")
+// names no entry.
+func (g *Graph) Target(ref string, owner *Entry) (*Entry, string) {
+	if strings.HasPrefix(ref, "#") {
+		return nil, "names a contained resource, not an entry of the Bundle"
+	}
 	u, err := url.Parse(ref)
 	if err != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery {
-		return "is not a resolvable resource identity"
+		return nil, "is not a resolvable resource identity"
 	}
 	full := ref
 	if !u.IsAbs() {
 		if owner == nil {
-			return "is relative, and Bundle metadata has no base to resolve it against"
+			return nil, "is relative, and Bundle metadata has no base to resolve it against"
 		}
 		if u.RawPath != "" {
-			return "is not a resolvable resource identity"
+			return nil, "is not a resolvable resource identity"
 		}
 		// FHIR R4 defines relative resolution only for a RESTful owner fullUrl. An
 		// owner identified by a URN has no base; its [type]/[id] reference is read
 		// as the one entry whose RESTful identity ends in it (resolveUnderURN).
 		base, err := url.Parse(owner.FullURL)
 		if err != nil || base.RawPath != "" || strings.HasPrefix(ref, "/") {
-			return "is relative, and " + owner.Label() + " has no RESTful fullUrl to resolve it against"
+			return nil, "is relative, and " + owner.Label() + " has no RESTful fullUrl to resolve it against"
 		}
 		if base.Scheme == "urn" {
 			resolved, why := g.resolveUnderURN(ref, owner)
 			if why != "" {
-				return why
+				return nil, why
 			}
 			full = resolved
 		} else {
 			if base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") {
-				return "is relative, and " + owner.Label() + " has no RESTful fullUrl to resolve it against"
+				return nil, "is relative, and " + owner.Label() + " has no RESTful fullUrl to resolve it against"
 			}
 			typ := owner.Resource["resourceType"].(string)
 			id, ok := owner.Resource["id"].(string)
 			suffix := "/" + typ + "/" + id
 			if !ok || !strings.HasSuffix(base.Path, suffix) {
-				return "is relative, and " + owner.Label() + " has no RESTful fullUrl to resolve it against"
+				return nil, "is relative, and " + owner.Label() + " has no RESTful fullUrl to resolve it against"
 			}
 			base.Path = strings.TrimSuffix(base.Path, suffix) + "/" + u.Path
 			full = base.String()
@@ -646,23 +657,23 @@ func (g *Graph) Resolve(ref string, owner *Entry, contained map[string]map[strin
 	if base, v, versioned := SplitHistory(full); versioned {
 		full, version = base, v
 		if version == "" {
-			return "names no usable version"
+			return nil, "names no usable version"
 		}
 	}
 	target := g.ByURL[full]
 	if target == nil {
 		if full != ref {
-			return fmt.Sprintf("resolves to %s, which is no entry of the Bundle", full)
+			return nil, fmt.Sprintf("resolves to %s, which is no entry of the Bundle", full)
 		}
-		return "is no entry of the Bundle"
+		return nil, "is no entry of the Bundle"
 	}
 	if version != "" {
 		meta, ok := target.Resource["meta"].(map[string]any)
 		if !ok || meta["versionId"] != version {
-			return fmt.Sprintf("names version %s, which %s does not hold", version, target.Label())
+			return nil, fmt.Sprintf("names version %s, which %s does not hold", version, target.Label())
 		}
 	}
-	return ""
+	return target, ""
 }
 
 // resolveUnderURN reads a relative reference written inside an entry identified

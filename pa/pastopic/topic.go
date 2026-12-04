@@ -9,6 +9,7 @@ package pastopic
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -32,11 +33,72 @@ const (
 	// SignalLeg is the topic's signal leg, which every no-content
 	// notification rides.
 	SignalLeg = "pas-subscription-signal"
-	// FilterParameter is the one filter parameter a PAS Subscription names:
-	// the PAS specification's org-identifier (spec-58), as the reference
-	// payer reads it.
+	// FilterParameter is the PAS specification's name for the one filter a
+	// PAS Subscription names, the sending organization's identifier:
+	// org-identifier (spec-58), as the reference payer reads it.
 	FilterParameter = "org-identifier"
+	// topicFilterParameter is the same filter as the PAS topic's own
+	// canFilterBy names it, and the IG's example Subscriptions use it, at
+	// 2.0.1, 2.1.0 and 2.2.1: orgIdentifier.
+	topicFilterParameter = "orgIdentifier"
+	// narrativeFilterParameter is the name PAS 2.0.1's narrative gives the
+	// organization filter: identifier. The subscribe leg settles no IG line,
+	// so the gateway cannot tell whether a payer's system reads it as the
+	// organization filter, and it is never carried.
+	narrativeFilterParameter = "identifier"
+	// triggerResource is the one resource the PAS topic triggers on, its
+	// eventTrigger's resource in Basic-PASSubscriptionTopic.json at 2.0.1,
+	// 2.1.0 and 2.2.1 alike. A filter applies only to the resources it is
+	// listed for (R5 Subscription.filterBy), so an organization filter scoped
+	// to another resource would not hold the notifications to the
+	// subscriber's own.
+	triggerResource = "ClaimResponse"
 )
+
+// orgFilterNames are the names of the organization filter, each the same
+// filter at every PAS line: the specification's and the topic's.
+const orgFilterNames = FilterParameter + " or " + topicFilterParameter
+
+// isOrgFilter reports whether name is the organization filter's, as the
+// specification (FilterParameter) or the topic (topicFilterParameter) spells
+// it, exactly.
+func isOrgFilter(name string) bool {
+	return name == FilterParameter || name == topicFilterParameter
+}
+
+// orgFilterKeys are the closed list of names the PAS IG gives the
+// organization filter at any line, each as orgFilterKey reduces it.
+var orgFilterKeys = []string{orgFilterKey(FilterParameter), orgFilterKey(topicFilterParameter), orgFilterKey(narrativeFilterParameter)}
+
+// orgFilterKey reduces a parameter name as a lenient reader could take it:
+// case folded, with its hyphens and underscores dropped.
+func orgFilterKey(name string) string {
+	return strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(name))
+}
+
+// readableAsOrgFilter reports whether a payer's system could read p as the
+// organization filter: its name, or the name after a leading resource type
+// and "." (the Backport IG's [resourceType].[filterParameter]), equals a
+// name in orgFilterKeys as orgFilterKey reduces both, whatever its modifier.
+// It compares whole names against a closed list; a chained name such as
+// patient.identifier, whose first segment is a search parameter and not a
+// resource type, is another parameter.
+func readableAsOrgFilter(p subscription.FilterParam) bool {
+	name := p.Name
+	if rt, rest, ok := strings.Cut(name, "."); ok && resourceTypeName(rt) {
+		name = rest
+	}
+	return slices.Contains(orgFilterKeys, orgFilterKey(name))
+}
+
+// resourceTypeSpelling is how a FHIR resource type is spelled: an ASCII
+// capital, then ASCII letters.
+var resourceTypeSpelling = regexp.MustCompile(`^[A-Z][A-Za-z]*$`)
+
+// resourceTypeName reports whether s is spelled as a FHIR resource type is.
+func resourceTypeName(s string) bool {
+	return resourceTypeSpelling.MatchString(s)
+}
 
 // Topic is the PAS topic, as subscription.Topic.
 type Topic struct{}
@@ -61,60 +123,87 @@ func (Topic) Contents() []string { return []string{"full-resource", "id-only"} }
 // extensions are carried.
 func (Topic) Extensions() []string { return nil }
 
-// CheckFilter is the filter rule for the PAS topic: exactly one org-identifier
-// parameter, with no modifier, and no other parameter, each of its values an
-// identifier the registry attests for the authenticated provider
+// CheckFilter is the filter rule for the PAS topic. A Subscription's filters
+// are a conjunction (R5 Subscription.filterBy: every filter that applies to a
+// resource must match), so beside the organization filter another parameter
+// can only narrow what the payer sends, unless the payer's system could read
+// it as the organization filter in place of the one checked here
+// (readableAsOrgFilter). The filter names exactly one parameter a payer's
+// system could read as the organization filter, and it is the organization
+// filter itself: named org-identifier (the specification's spelling) or
+// orgIdentifier (the topic's canFilterBy and the IG's examples), exactly, one
+// filter at every line, with no modifier, in a filter-criteria that names no
+// resource type or the topic's trigger resource, ClaimResponse, each of its
+// values an identifier the registry attests for the authenticated provider
 // (subscription.Holder.ProviderIDs). A system|value pair must equal an
 // attested pair (subscription.MatchIdentifiers). A value with no system, as
 // the PAS specification names the filter's values (spec-58: the sending
 // system's identifier), must equal the value of an identifier attested for
 // the provider, in whatever system it is attested. In a direct connection the
-// payer enforces spec-59 because it knows its caller; through the network
-// only the network knows who the caller is, so it holds the value to the
-// caller's attested identifiers. Today the registry attests NPIs only, so a
+// payer enforces spec-59 because it knows its caller. Through the network the
+// payer's gateway names the caller to the payer's system (the requester
+// statement, engine.RequesterHeader), and the network still holds the value to
+// the caller's attested identifiers: the filter is what keeps the network's
+// delivery to the provider a notification is for. Today the registry attests NPIs only, so a
 // value with no system is carried only when it is one of the provider's
-// attested NPIs. Anything else is refused 403, recorded authority. A value is
+// attested NPIs. Every value of a list is held to it, since a list is an OR.
+// Anything else is refused 403, recorded authority: both spellings at once,
+// which is the filter twice, and identifier, 2.0.1's narrative's name, beside
+// either, among it. Every other parameter, with any modifier and any values,
+// is carried, and the payer's own system answers it. A name or a value is
 // never rewritten: a request that passes is carried as sent.
 func (Topic) CheckFilter(subscriber subscription.Holder, params []subscription.FilterParam) *subscription.Refusal {
+	var orgs []subscription.FilterParam
 	for _, p := range params {
-		if p.Name != FilterParameter || p.Modifier != "" {
-			return refusal("its filter names a parameter the PAS topic does not define: " + filterName(p))
+		if readableAsOrgFilter(p) {
+			orgs = append(orgs, p)
 		}
 	}
-	switch len(params) {
+	switch len(orgs) {
 	case 0:
-		return refusal("its filter names no " + FilterParameter + ", which a Subscription to the PAS topic must")
+		return refusal("its filter names no " + orgFilterNames + ", which a Subscription to the PAS topic must")
 	case 1:
 	default:
-		return refusal("its filter names " + FilterParameter + " more than once")
+		names := make([]string, len(orgs))
+		for i, p := range orgs {
+			names[i] = filterName(p)
+		}
+		return refusal("its filter names the organization filter (" + orgFilterNames + ") more than once, counting each name a payer's system could read as it: " + strings.Join(names, ", "))
+	}
+	o := orgs[0]
+	if !isOrgFilter(o.Name) || o.Modifier != "" {
+		return refusal("its filter names " + filterName(o) + ", which a payer's system could read as the organization filter; the organization filter is " + orgFilterNames + ", exactly, with no modifier")
+	}
+	if o.ResourceType != "" && o.ResourceType != triggerResource {
+		return refusal("its organization filter is listed for " + o.ResourceType + ", a resource the PAS topic does not trigger on, so it would not hold the notifications to the subscriber's own; list it for no resource type, or " + triggerResource)
 	}
 	var pairs []subscription.FilterValue
-	for _, v := range params[0].Values {
+	for _, v := range o.Values {
 		if v.HasSystem {
 			pairs = append(pairs, v)
 			continue
 		}
-		if r := checkBare(subscriber, v); r != nil {
+		if r := checkBare(subscriber, o.Name, v); r != nil {
 			return r
 		}
 	}
-	if len(pairs) == 0 && len(params[0].Values) > 0 {
+	if len(pairs) == 0 && len(o.Values) > 0 {
 		return nil
 	}
 	return subscription.MatchIdentifiers(pairs, subscriber.ProviderIDs)
 }
 
-// checkBare is CheckFilter's rule on one value with no system: it is carried
-// when it equals the value of an identifier attested for the subscriber, and
-// refused 403, recorded authority, otherwise.
-func checkBare(subscriber subscription.Holder, v subscription.FilterValue) *subscription.Refusal {
+// checkBare is CheckFilter's rule on one value with no system of the filter
+// named name: it is carried when it equals the value of an identifier
+// attested for the subscriber, and refused 403, recorded authority, otherwise.
+func checkBare(subscriber subscription.Holder, name string, v subscription.FilterValue) *subscription.Refusal {
 	if slices.ContainsFunc(subscriber.ProviderIDs, func(a subscription.Identifier) bool {
 		return a.Value == v.Value
 	}) {
 		return nil
 	}
 	return &subscription.Refusal{Status: http.StatusForbidden, Primitive: recording.RefusalAuthority,
-		Reason: "the Subscription's " + FilterParameter + " names " + v.Value + " with no system, which is not an identifier attested for the subscriber; name one of its attested identifiers, with or without its system"}
+		Reason: "the Subscription's " + name + " names " + v.Value + " with no system, which is not an identifier attested for the subscriber; name one of its attested identifiers, with or without its system"}
 }
 
 func filterName(p subscription.FilterParam) string {
@@ -150,55 +239,56 @@ func (Topic) NotificationShape() subscription.NotificationShape {
 	return subscription.NotificationShape{Topic: Canonical, Focus: []string{"Bundle", "ClaimResponse"}}
 }
 
-// CheckContent is the authority check on a content notification, a network rule
-// at every conformance level: every ClaimResponse the notification carries,
-// wherever it sits (subscription.Notification.Resources: an entry's resource,
-// an entry of a PAS Response Bundle at any depth, a parameter's resource, an
-// entry's response.outcome, a contained resource, any other member; its
-// resourceType and every member name compared under case folding), names
-// its receiver in its TransmissionIdentifiers extension's
-// applicationReceiverCode, and each code names an identifier the registry
+// CheckContent is the authority check on a content notification, a network
+// rule at every conformance level. It reads every ClaimResponse the
+// notification carries, wherever it sits (subscription.Notification.Resources:
+// an entry's resource, an entry of a PAS Response Bundle at any depth, a
+// parameter's resource, an entry's response.outcome, a contained resource, any
+// other member; its resourceType and every member name compared under case
+// folding). Each receiver code one names, as its TransmissionIdentifiers
+// extension's applicationReceiverCode, must name an identifier the registry
 // attests for the subscriber, by CheckFilter's rule: a value with no system
 // equals the value of an attested identifier, and a system|value pair equals
-// an attested pair. The code is the provider's own sending-system code
-// turned round, the value its Subscription's org-identifier named, so a
-// notification it does not name is not the subscriber's: a code that names
-// another identifier, a receiver code with no string value or with a value[x]
-// beside its valueString, a ClaimResponse with no code, a notification that
-// carries no ClaimResponse, and one whose resources cannot be read are each
-// refused 403, recorded authority, and
-// nothing reaches the subscriber. It reads that one field to decide
-// authority; it judges nothing else about the payload.
+// an attested pair. The code is the provider's own sending-system code turned
+// round, the value its Subscription's organization filter named, so a
+// ClaimResponse it names as another's is not the subscriber's: a code that
+// names another identifier, a receiver code with no string value or with a
+// value[x] beside its valueString, extensions that are not an array of
+// objects, and a notification whose resources cannot be read are each refused
+// 403, recorded authority, and nothing reaches the subscriber. A notification
+// that carries no ClaimResponse names no receiver to check; the content leg's
+// patient bind refuses it, since the leg's patient is the one its
+// ClaimResponse names.
+//
+// A ClaimResponse that names no receiver code is checked no further here: the
+// extension is not in PAS 2.0.1 or 2.1.0 and is 0..1 at 2.2.1, so a payer's
+// decision commonly names none. The notification address the payer's gateway
+// minted for the one Subscription still holds it to that subscriber, and the
+// payer's system chose the decision by that Subscription's own filter, as it
+// does for a direct pair. It reads that one field to decide authority; it
+// judges nothing else about the payload.
 func (Topic) CheckContent(subscriber subscription.Holder, n *subscription.Notification) *subscription.Refusal {
 	resources, rf := n.Resources()
 	if rf != nil {
 		return contentRefusal(rf.Reason)
 	}
-	responses := 0
 	for _, res := range resources {
 		if !res.TypeIs("ClaimResponse") {
 			continue
 		}
-		responses++
 		var r map[string]any
 		if json.Unmarshal(res.Raw, &r) != nil {
 			return contentRefusal("a ClaimResponse it carries cannot be read, so it cannot be shown to be the subscriber's")
 		}
 		codes, ok := receiverCodes(r)
 		if !ok {
-			return contentRefusal("a ClaimResponse names its " + ReceiverCode + " by no string value alone (valueString, with no other value[x]), so it cannot be shown to be the subscriber's")
-		}
-		if len(codes) == 0 {
-			return contentRefusal("a ClaimResponse names no " + ReceiverCode + " in its " + TransmissionIdentifiersURL + " extension, so it cannot be shown to be the subscriber's")
+			return contentRefusal("a ClaimResponse names its " + ReceiverCode + " in a form the network cannot read (not an array of extension objects, or a value other than a lone valueString), so it cannot be shown to be the subscriber's")
 		}
 		for _, c := range codes {
 			if !attested(subscriber, c) {
 				return contentRefusal("a ClaimResponse's " + ReceiverCode + " " + c + " is not an identifier attested for the subscriber")
 			}
 		}
-	}
-	if responses == 0 {
-		return contentRefusal("it carries no ClaimResponse, so it names no receiver the network can hold to the subscriber")
 	}
 	return nil
 }
@@ -215,18 +305,25 @@ const ReceiverCode = "applicationReceiverCode"
 // valueString of the sub-extension of its TransmissionIdentifiers extension,
 // every member name compared under case folding, as a lenient reader takes
 // them. ok is false when a receiver sub-extension names its value by no
-// non-empty string, or carries a value[x] beside valueString (otherValue): a
-// receiver the check cannot read, which fails closed.
+// non-empty string, or carries a value[x] beside valueString (otherValue), or
+// when r's extensions, or a TransmissionIdentifiers extension's own, are not
+// an array of objects, as a lenient reader may still take a receiver from a
+// lone object: a receiver the check cannot read, which fails closed. Only an
+// absent (or null) extension member names no receiver.
 func receiverCodes(r map[string]any) (codes []string, ok bool) {
-	exts, _ := folded(r, "extension").([]any)
-	for _, e := range exts {
-		em, _ := e.(map[string]any)
+	exts, ok := objects(folded(r, "extension"))
+	if !ok {
+		return nil, false
+	}
+	for _, em := range exts {
 		if folded(em, "url") != TransmissionIdentifiersURL {
 			continue
 		}
-		subs, _ := folded(em, "extension").([]any)
-		for _, s := range subs {
-			sm, _ := s.(map[string]any)
+		subs, ok := objects(folded(em, "extension"))
+		if !ok {
+			return nil, false
+		}
+		for _, sm := range subs {
 			if folded(sm, "url") != ReceiverCode {
 				continue
 			}
@@ -238,6 +335,27 @@ func receiverCodes(r map[string]any) (codes []string, ok bool) {
 		}
 	}
 	return codes, true
+}
+
+// objects reads v, an extension member, as FHIR's array of extension
+// objects: nil (absent or null) is none, and anything else that is not an
+// array whose every element is an object is unreadable (ok false).
+func objects(v any) (ms []map[string]any, ok bool) {
+	if v == nil {
+		return nil, true
+	}
+	arr, isArray := v.([]any)
+	if !isArray {
+		return nil, false
+	}
+	for _, e := range arr {
+		m, isObject := e.(map[string]any)
+		if !isObject {
+			return nil, false
+		}
+		ms = append(ms, m)
+	}
+	return ms, true
 }
 
 // otherValue reports whether sub-extension m carries a value[x] other than

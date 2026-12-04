@@ -99,6 +99,21 @@ func (c *Client) get(ctx context.Context, path string) ([]byte, int, error) {
 	return body, resp.StatusCode, nil
 }
 
+// RequesterHeader names, on a read of a participant's system of record made
+// within an inbound leg that states its requester, the participant the
+// network authenticated as the leg's sender, as the leg's forward does
+// (engine.RequesterHeader, of which this is the same name). Do sets it from
+// the read's context alone (WithRequester), never from a caller's header.
+const RequesterHeader = "X-SHN-Requester"
+
+type requesterKey struct{}
+
+// WithRequester returns ctx carrying value, RequesterHeader's value for every
+// read Do sends under it; "" carries none.
+func WithRequester(ctx context.Context, value string) context.Context {
+	return context.WithValue(ctx, requesterKey{}, value)
+}
+
 // RetryPause is how long a read waits before its one more try.
 const RetryPause = 250 * time.Millisecond
 
@@ -116,6 +131,9 @@ const RetryWithin = time.Second
 // or failure, a 4xx among them, is returned as it came, and a second failure
 // is the answer.
 func Do(hc *http.Client, req *http.Request) (*http.Response, error) {
+	if v, ok := req.Context().Value(requesterKey{}).(string); ok && v != "" {
+		req.Header.Set(RequesterHeader, v)
+	}
 	began := time.Now()
 	resp, err := hc.Do(req)
 	if time.Since(began) > RetryWithin || !again(req.Context(), resp, err) {

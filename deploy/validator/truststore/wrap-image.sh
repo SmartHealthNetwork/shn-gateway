@@ -25,7 +25,7 @@ trap 'docker image rm "$candidate" >/dev/null 2>&1 || true' EXIT
 docker build --label org.shn.truststore=emsign-removed -t "$candidate" -f - "$here" <<EOF
 FROM ${upstream} AS upstream
 
-FROM eclipse-temurin:21.0.11_10-jdk-jammy@sha256:dbfd085220ae632a0830166e443747d1ee89e9038d92e3b48c3e5e9d8292b9a7 AS truststore
+FROM eclipse-temurin:21.0.13.1_2-jdk-jammy@sha256:d8f38a1b0dd10ea48bfdd161614157d29ef6154ca86371446dcd54cadcda8faf AS truststore
 COPY --from=upstream /etc/ssl/certs/java/cacerts /in/cacerts
 COPY drop-emsign-roots.sh /truststore/drop-emsign-roots.sh
 RUN --network=none bash /truststore/drop-emsign-roots.sh /in/cacerts /out/cacerts

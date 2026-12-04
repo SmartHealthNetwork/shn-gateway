@@ -20,13 +20,16 @@ What the image contains, and under which terms
 
 2. The HAPI FHIR JPA server (`/app/main.war`, Apache-2.0). Two parts are changed.
    `org.hl7.fhir.common.hapi.validation.validator.ValidatorWrapper`, in the
-   `hapi-fhir-validation` 8.12.0 jar inside the WAR, is rebuilt from its upstream
+   `hapi-fhir-validation` 9.0.0 jar inside the WAR, is rebuilt from its upstream
    source with a change applied, under Apache-2.0 like the upstream class. In the
-   `org.hl7.fhir.utilities` 6.9.12 jar inside the WAR,
+   `org.hl7.fhir.utilities` 6.10.3 jar inside the WAR,
    `org.hl7.fhir.utilities.regex.RegexTimeout` is replaced by, and
    `org.hl7.fhir.utilities.regex.PrimitiveRegexes` added from, the unmodified source
    of `org.hl7.fhir.core` 7.0.3 (https://github.com/hapifhir/org.hl7.fhir.core,
-   Apache-2.0). The changes, their source and their build are in
+   Apache-2.0). The upstream WAR's Tomcat jars (`tomcat-embed-core`, `tomcat-embed-el`
+   and `tomcat-embed-websocket` 11.0.22) are replaced by the unmodified 11.0.25 jars
+   from Maven Central (Apache-2.0), which fix their CRITICAL findings. The changes,
+   their source and their build are in
    `deploy/validator/backport/` of the source repository, and
    `/app/backport-provenance.json` records the upstream and rebuilt artifacts' digests. `THIRD_PARTY_NOTICES.md` beside this file lists the third-party
    libraries inside the WAR that need a notice, and says which those are. HAPI's own

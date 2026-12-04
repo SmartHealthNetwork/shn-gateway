@@ -216,10 +216,41 @@ them (a payer).
 
 ### Provider
 
-Most providers aren't Da Vinci-conformant yet — **lead with `provider-data`**:
-point the gateway at your plain FHIR system of record and it originates fully
-conformant CRD → DTR → PAS exchanges on your behalf, with no Da Vinci client
-of your own required.
+**Point your EHR at the gateway's own ingress.** Your EHR or reference
+implementation speaks Da Vinci, and the gateway carries what it sends. Set
+`PROVIDER_DAVINCI_INGRESS=1` and the gateway accepts native CDS
+Hooks order-select (CRD), `Questionnaire/$questionnaire-package` (DTR),
+`Claim/$submit` (PAS), `Claim/$inquire` (the follow-up that asks a payer for
+the decision on an authorization it pended) and, from v0.63.0,
+`CoverageEligibilityRequest/$submit` (a coverage eligibility request) and
+`POST /Task` (a consented federated query, the Da Vinci CDex task-based data
+request) directly
+from your EHR or reference implementation,
+authenticated via SMART Backend Services from a set of clients you
+pre-register in `INGRESS_CLIENTS_FILE`. **This ingress is a private,
+within-boundary surface**, exactly like your FHIR system of record: the
+gateway's only public-internet leg is the gateway↔Hub connection (§1; apart from the
+coverage read through a request's `fhirServer`, on by default, `CDS_FHIR_SERVER_READ=off`
+to turn it off); your
+EHR calls this ingress from inside your own network, never across the public
+internet. See
+[`docs/INTEGRATION.md`](docs/INTEGRATION.md#native-da-vinci-ingress) for the
+full setup.
+
+**Routing is coverage-derived, not configured.** By default the gateway
+resolves every payer leg's recipient from the member's own `Coverage.payor`
+identity against the network's `/holders` feed (`FeedPayerRouter`) — there is
+no default payer, and a new payer holder becomes reachable the moment it
+publishes its identity, with no config change on your side. Resolution fails
+closed: no match, or more than one holder claiming the same identity, is a
+`422`. Set `PAYER_DIRECTORY` only to override this with a static map — useful
+for bootstrap/testing, or a payer that hasn't published into the feed yet.
+See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md#per-role).
+
+**Testing without an EHR: the `/scenario` routes.** For testing and onboarding,
+the gateway can originate the use cases itself from a plain FHIR server
+(`ORIGINATION_PROFILE=provider-data`). It is a test tool, not a way to send your
+production exchanges: those come from your own system, through the ingress above.
 
 ```sh
 docker run --rm \
@@ -237,37 +268,6 @@ docker run --rm \
   -p 8080:8080 \
   shn-gateway
 ```
-
-**Routing is coverage-derived, not configured.** By default the gateway
-resolves every payer leg's recipient from the member's own `Coverage.payor`
-identity against the network's `/holders` feed (`FeedPayerRouter`) — there is
-no default payer, and a new payer holder becomes reachable the moment it
-publishes its identity, with no config change on your side. Resolution fails
-closed: no match, or more than one holder claiming the same identity, is a
-`422`. Set `PAYER_DIRECTORY` only to override this with a static map — useful
-for bootstrap/testing, or a payer that hasn't published into the feed yet.
-See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md#per-role).
-
-**Already Da Vinci-conformant? Point your EHR at the gateway's own ingress
-instead.** Set `PROVIDER_DAVINCI_INGRESS=1` and the gateway accepts native CDS
-Hooks order-select (CRD), `Questionnaire/$questionnaire-package` (DTR),
-`Claim/$submit` (PAS), `Claim/$inquire` (the follow-up that asks a payer for
-the decision on an authorization it pended) and, from v0.63.0,
-`CoverageEligibilityRequest/$submit` (a coverage eligibility request) and
-`POST /Task` (a consented federated query, the Da Vinci CDex task-based data
-request) directly
-from your EHR or reference implementation,
-authenticated via SMART Backend Services from a set of clients you
-pre-register in `INGRESS_CLIENTS_FILE`. This is an equally supported,
-goal-state path — not a fallback. **This ingress is a private,
-within-boundary surface**, exactly like your FHIR system of record: the
-gateway's only public-internet leg is the gateway↔Hub connection (§1; apart from the
-coverage read through a request's `fhirServer`, on by default, `CDS_FHIR_SERVER_READ=off`
-to turn it off); your
-EHR calls this ingress from inside your own network, never across the public
-internet. See
-[`docs/INTEGRATION.md`](docs/INTEGRATION.md#native-da-vinci-ingress) for the
-full setup.
 
 Verify a provider is wired correctly with a real round trip. Create the caller
 that drives its scenarios once, then run all eight use cases signed as it, with
@@ -402,7 +402,7 @@ role-specific — is [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md).
 | `fetch discovery: …` / `fetch authz pubkey: …` / `fetch hub transport key: …` at startup | `SHN_DISCOVERY_URL` unreachable, or the gateway can't reach the hosts discovery resolves (Hub, Authorization Framework, registrar, …). Each of these fetches is tried again when the connection is refused, reset or closed before an answer, or the answer is `502`, `503` or `504`: after 1, 2 and 4 seconds and then every 8 seconds, with no new try more than 60 seconds into the fetch (each try has its own 30-second bound), so a plane that is restarting does not fail the boot; the error is the last try's. A name that does not resolve, a try that times out, a TLS certificate or protocol failure and every other answer fail the boot at once. Confirm `curl $SHN_DISCOVERY_URL` works from the gateway's network. |
 | `gateway: the network at … does not accept wire protocol 2.0.0 (it accepts […])` at startup | From v1.0.0 the gateway sends wire protocol `2.0.0`'s leg names, and starts only on a network whose discovery accepts `2.0.0` (`wireProtocolVersionsAccepted`; with it absent, `wireProtocolVersion`). The network named does not yet. Point `SHN_DISCOVERY_URL` at a network that accepts `2.0.0`, or run a gateway before v1.0.0 until it does ([CONFIGURATION.md](docs/CONFIGURATION.md), "The start check"). A descriptor the gateway cannot read refuses as `fetch discovery: … cannot confirm the network accepts wire protocol 2.0.0`. |
 | Provider originate returns `recipient "…" not in registry` | The payer holder resolved from the member's Coverage (feed `payerIds`, or your `PAYER_DIRECTORY` override) isn't a registered holder, or the registrar feed hasn't propagated yet. Confirm the counterpart appears in `shn clients` / the `/holders` feed. |
-| Provider originate returns `422 no payer identifier on member coverage` / `no registered payer for identifier …` | Coverage-derived routing found no route (FR-G41; no default): the member's Coverage carries no parseable payor identity, or no `role=payer` holder in the feed claims that identity (and no `PAYER_DIRECTORY` override maps it). Ensure the target payer holder published that `{system,value}` in its feed `payerIds` (payer-onboarding path), or set a `PAYER_DIRECTORY` override row. A payer that acquired the identity after onboarding — an EHR-assigned payer id, a merger, a new line of business — publishes it without re-onboarding: a hosted payer updates its tenant's `payerIds` and the control plane converges the feed entry; any payer can re-declare through the accounts front door once an operator has vouched for the identity. Payer identities are operator-attested, so a holder cannot add one with its own key. An identity claimed by **two** holders also fails closed (ambiguous — `AI-G12`). On the Da Vinci ingress (`Claim/$submit`, `Claim/$inquire`), from v0.60.0 the `no payer identifier` refusal adds which part of the Bundle failed, after a colon: `Coverage.payor` is a relative reference that matches no entry, an absolute reference that is no entry's `fullUrl`, or a reference several entries answer without naming one payer; or the payor Organization carries no identifier with both a system and a value (a NAIC code or payer id). The payor Organization must be an entry of the Bundle: the gateway resolves the reference among the Bundle's entries only, an absolute reference (a URL, or `urn:uuid`) to the entry whose `fullUrl` equals it, and a relative `Organization/<id>` to the one entry with that type and id; a reference several entries answer routes only when they all name the same payer identifier. |
+| Provider originate returns `422 no payer identifier on member coverage` / `no registered payer for identifier …` | Coverage-derived routing found no route (FR-G41; no default): the member's Coverage carries no parseable payor identity, or no `role=payer` holder in the feed claims that identity (and no `PAYER_DIRECTORY` override maps it). Ensure the target payer holder published that `{system,value}` in its feed `payerIds` (payer-onboarding path), or set a `PAYER_DIRECTORY` override row. A payer that acquired the identity after onboarding — an EHR-assigned payer id, a merger, a new line of business — publishes it without re-onboarding: it re-declares through the accounts front door once an operator has vouched for the identity. Payer identities are operator-attested, so a holder cannot add one with its own key. An identity claimed by **two** holders also fails closed (ambiguous — `AI-G12`). On the Da Vinci ingress (`Claim/$submit`, `Claim/$inquire`), from v0.60.0 the `no payer identifier` refusal adds which part of the Bundle failed, after a colon: `Coverage.payor` is a relative reference that matches no entry, an absolute reference that is no entry's `fullUrl`, or a reference several entries answer without naming one payer; or the payor Organization carries no identifier with both a system and a value (a NAIC code or payer id). The payor Organization must be an entry of the Bundle: the gateway resolves the reference among the Bundle's entries only, an absolute reference (a URL, or `urn:uuid`) to the entry whose `fullUrl` equals it, and a relative `Organization/<id>` to the one entry with that type and id; a reference several entries answer routes only when they all name the same payer identifier. |
 | Provider originate returns `502 {"error":"$populate upstream failed"}` | Inspect the holder-local `gateway: populate_failure` record below to distinguish the failing population boundary. |
 | Originate returns `502 {"error":"the recipient's registered encryption key is not usable","rule":"authentication"}` | From v1.17.0: the counterpart's registration names an encryption key that is not usable, so your gateway refused the leg before anything was sent; your exchange record's `refusal.reason` and your gateway's log name the cause. The counterpart's operator rotates its encryption key (`shn rotate`); nothing on your side changes. A payer's gateway refuses to send an answer to such a requester the same way. |
 | `gateway: WARNING: encryption key <verdict>: …` at startup | From v1.17.0: your bundle's `manifest.json` `encPub` is missing, malformed, unusable or not the key `enc.key` derives. The gateway opens with the derived key; check that your registration names it, since peers seal to the key your registration names ([docs/CONFIGURATION.md](docs/CONFIGURATION.md), `SHN_SECRETS`). |
@@ -456,8 +456,8 @@ existing logs.
 - [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — deployment topologies, TLS
   termination (load balancer or in-container), and replica guidance.
 - [`docs/INTEGRATION.md`](docs/INTEGRATION.md) — connecting your systems end
-  to end: FHIR system of record, provider-data origination, native Da Vinci
-  ingress, payer decisioning, custom connectors.
+  to end: FHIR system of record, native Da Vinci ingress, payer decisioning,
+  custom connectors, and provider-data origination for testing.
 - [`docs/MONITORING.md`](docs/MONITORING.md) — watching a gateway: health,
   checks and stats, access lines, CloudWatch EMF, OpenTelemetry push and
   Prometheus pull, the metric catalogue, and example dashboards, alerts and

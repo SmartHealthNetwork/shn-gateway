@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"sort"
@@ -264,7 +265,16 @@ func pasSubjectNames(view canonicalView) (subject, shared map[string]bool) {
 	// Patient's own id is local to the Claim, never a member: a reference
 	// elsewhere naming Patient/<that id> names someone else.
 	claim, _ := claimEntry["resource"].(map[string]any)
-	if m, _, err := pasPatientRefMember(bundle, claim, ref); err == nil && m != "" && m != own {
+	m, _, err := pasPatientRefMember(bundle, claim, ref)
+	if errors.Is(err, errPASPatientReferenceAmbiguous) {
+		// A URN an entry whose fullUrl cannot be read may answer too names no
+		// single Patient: its name is no name of the subject alone, and no
+		// entry is read as the subject's (unknown, never the subject). A leg
+		// an embedder originates reaches this read with no PAS subject read
+		// before it.
+		return map[string]bool{}, map[string]bool{own: true}
+	}
+	if err == nil && m != "" && m != own {
 		if count[m] > 1 {
 			shared[m] = true
 		} else {
@@ -338,7 +348,9 @@ func pasSubjectResource(bundleJSON []byte) []byte {
 		}
 		var p map[string]any
 		if strings.HasPrefix(ref, "#") || strings.HasPrefix(ref, "urn:") {
-			p, _ = claimPatientTarget(doc, claim, ref)
+			// An ambiguous URN names no single Patient: none is read
+			// (unknown), never one under a readable fullUrl.
+			p, _, _ = claimPatientTarget(doc, claim, ref)
 		} else {
 			p, _, _ = pasSubjectEntry(entries, em, ref)
 		}

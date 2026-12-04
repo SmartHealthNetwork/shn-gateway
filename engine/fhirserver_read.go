@@ -28,15 +28,16 @@ import (
 // provider's system of record does not hold, and names its EHR's FHIR server
 // (fhirServer, with fhirAuthorization), the gateway searches that member's
 // Coverage there, as a CRD service the EHR called directly would, and
-// routes by it. A Coverage whose payor is an Organization reference the answer
-// does not resolve (the search asks for no _include, which CDS Hooks does not
-// ask a client to support) takes one more read, of that Organization: at most
-// two reads a request, within one time budget. fhirServer and
-// fhirAuthorization are still removed before the network (E-01), so once the
-// request is routed the records routing used (the chosen Coverages and their
-// payor Organization) are carried as prefetch.coverage, in a searchset the
-// gateway writes with none of the server's addresses (E-07,
-// workstream_pa_fhirserver_carry.go): the payer has no other way to read them.
+// routes by it. Each payor Organization routing needs that the answer does not
+// resolve (the search asks for no _include, which CDS Hooks does not ask a
+// client to support) takes one more read, of that Organization, up to five
+// (fhirServerPayorReadsMax): at most six reads a request, within one time
+// budget. fhirServer and fhirAuthorization are still removed before the
+// network (E-01), so once the request is routed the records routing used (the
+// chosen Coverages and their payor Organizations) are carried as
+// prefetch.coverage, in a searchset the gateway writes with none of the
+// server's addresses (E-07, workstream_pa_fhirserver_carry.go): the payer has
+// no other way to read them.
 //
 // The read goes to a URL a request names, so it is fenced in every mode: an
 // https base with no query, fragment or credentials; an address the mode
@@ -373,7 +374,7 @@ func (r fhirServerReader) client() *http.Client {
 			// dialed.
 			// Temporary seam: the public mode reads SHN's own public names too
 			// (a refusal of them is tracked in the SHN platform repository). It
-			// stays additive: at most two GETs a request, only the records
+			// stays additive: at most six GETs a request, only the records
 			// routing used carried (E-07, never an address in the server), the
 			// request's own token only, and nothing inside a VPC reachable.
 			for _, a := range addrs {

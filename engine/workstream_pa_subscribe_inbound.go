@@ -28,15 +28,15 @@ import (
 // subscribeRecipient is what the notifier's subscribe leg takes from a topic:
 // the topic, the leg as the inbound dispatcher answers it, the responder and
 // the subscription state that reach the notifier's Subscription endpoint, the
-// endpoint's certificate tag, how the subscriber is held (its holder for the
-// topic's filter, and the RequesterHeader value its forward carries, "" for
-// none), and the refusals that name the roles.
+// endpoint's certificate tag, how the subscriber is held for the topic's
+// filter, from the leg's statement of it (requesterstatement.go), and the
+// refusals that name the roles.
 type subscribeRecipient struct {
 	topic      subscription.Topic
 	inbound    inboundLeg
 	state      func(*paGatewayState) (*nativeResponder, *cdexSubscriptionState)
 	endpoint   endpointcert.Kind
-	subscriber func(g *Gateway, id string) (holder subscription.Holder, requester string)
+	subscriber func(requesterStatement) subscription.Holder
 	refusals   subscribeRefusals
 }
 
@@ -136,7 +136,10 @@ func (g *Gateway) handleSubscribeInbound(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	subscriber := env.Metadata.Sender
-	holder, requester := sr.subscriber(g, subscriber)
+	// The subscriber as the leg states it (requesterstatement.go), named to
+	// the notifier's system on every call below (RequesterHeader).
+	stated, _ := requesterStatementFrom(ctx)
+	holder := sr.subscriber(stated)
 	topic := sr.topic
 	ingress := g.cfg.IngressBaseURL
 
@@ -144,15 +147,6 @@ func (g *Gateway) handleSubscribeInbound(w http.ResponseWriter, r *http.Request,
 	// as the read's is.
 	ctx = withNativeForward(withResponderCorrelation(ctx, env.Metadata.CorrelationID))
 	exchangeOf(ctx).trackForward()
-	// The forward names the subscriber only where its topic registers a
-	// header for it (requester; "" names none).
-	forwardHeaders := func() http.Header {
-		if requester == "" {
-			return http.Header{}
-		}
-		return http.Header{RequesterHeader: {requester}}
-	}
-	ctx = withForwardHeaders(ctx, forwardHeaders())
 	ctx = endpointcert.WithTag(ctx, endpointcert.Of(sr.endpoint))
 	r = r.WithContext(ctx)
 	empty := relay.Exact(relay.NewBody(nil, relay.OriginPeerFrame), "")
@@ -165,7 +159,7 @@ func (g *Gateway) handleSubscribeInbound(w http.ResponseWriter, r *http.Request,
 	send := func(method string, target *url.URL, p relay.Payload, own bool, disclosed ...string) (upstreamReply, LegResult, bool) {
 		callCtx := ctx
 		if (own && (frame.hasIfMatch || frame.hasPrefer)) || len(disclosed) > 0 {
-			h := forwardHeaders()
+			h := http.Header{}
 			if own && frame.hasIfMatch {
 				h[shnsdk.FrameHeaderIfMatch] = []string{frame.ifMatch}
 			}

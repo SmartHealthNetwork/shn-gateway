@@ -38,8 +38,10 @@ type LegResult struct {
 	// relayed Response with, carried to the requester as it was given. 0 is
 	// 200, and an answer this gateway built is always 200.
 	AnswerStatus int
-	// AnswerHeaders are the headers the network carries of that answer, as it
-	// gave them. An answer this gateway built states none.
+	// AnswerHeaders are the headers the network carries of the participant's
+	// answer, as it gave them: of a relayed Response, and of its application
+	// error on a non-2xx Status. An answer or a refusal this gateway built
+	// states none.
 	AnswerHeaders map[string]string
 	// AddressHeaders are the address headers a recipient's gateway states on
 	// a 2xx answer (addressHeaderNames): a payer's on a framed DTR operation's

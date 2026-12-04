@@ -40,7 +40,8 @@ UC="${1:?usage: originate.sh <uc>  (e.g. uc02)}"
 BRPROVIDER_BFF_URL="${BRPROVIDER_BFF_URL:-http://127.0.0.1:8082}"
 # Config-pinned aud base (PROVIDER_DAVINCI_INGRESS_BASE_URL, compose.eval.yml) — the
 # CONTAINER address br-provider's BFF calls out to. Never the host-published gateway port
-# (aud mismatch -> 401; see gateway/engine/ingressauth.go's audUnder).
+# (aud mismatch -> 401: the aud must be the base plus the path called; see
+# gateway/engine/ingressauth.go's audNamesCall).
 INGRESS_BASE_URL="${INGRESS_BASE_URL:-http://gateway:8080}"
 
 case "$UC" in

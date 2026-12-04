@@ -122,7 +122,17 @@ const (
 // when it resolves to none.
 func (g *Gateway) pasIngressRecipient(r *http.Request, body []byte) (recipient string, payers []shnsdk.PayerIdentifier, note pasPayerNote, status int, msg string, reason refusalReason) {
 	if r.Pattern != patternPASSubmitPayer && r.Pattern != patternPASInquirePayer {
-		recipient, payer, status, msg, reason := g.pasRecipient(body)
+		// An entry that cannot be read may hold the payor Organization the
+		// routing Coverage names: unknown, not absent. A payor reference the
+		// entries read do not resolve, that a same-id twin in that entry could
+		// answer too, or whose exact fullUrl a possible twin there may carry,
+		// is refused on routing (payorMayBeUnread), and nothing else is asked.
+		if refs, unread := readBundleEntries(body, pasEntryUnread); len(unread) > 0 {
+			if cov := refs.firstCoverage(); cov != nil && payorMayBeUnread(refs.entries, newFullURLTwins(unread), cov) {
+				return "", nil, pasPayerSame, http.StatusUnprocessableEntity, string(reasonPayorMayBeUnread), reasonPayorMayBeUnread
+			}
+		}
+		recipient, payer, status, msg, reason := g.pasRecipient(body, pasEntryUnread)
 		return recipient, []shnsdk.PayerIdentifier{payer}, pasPayerSame, status, msg, reason
 	}
 	base, e, ok := g.pasBasePayer(r)
@@ -132,7 +142,7 @@ func (g *Gateway) pasIngressRecipient(r *http.Request, body []byte) (recipient s
 		// handler ever reaches this without it.
 		return "", nil, pasPayerSame, http.StatusNotFound, errPASBaseNoPayer, reasonPASBaseNoPayer
 	}
-	named, pid, status, _, _ := g.pasRecipient(body)
+	named, pid, status, _, _ := g.pasRecipient(body, pasEntryUnread)
 	switch {
 	case status == 0 && named == base:
 		return base, []shnsdk.PayerIdentifier{pid}, pasPayerSame, 0, "", ""

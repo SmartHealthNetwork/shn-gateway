@@ -188,73 +188,85 @@ func TestPASSubscribe_TakenFromTheSettingAlone(t *testing.T) {
 	}
 }
 
+// pasOrgFilterSpellings are the PAS organization filter's two names, one
+// filter at every PAS line: the specification's org-identifier (spec-58) and
+// the topic's canFilterBy orgIdentifier.
+var pasOrgFilterSpellings = []string{"org-identifier", "orgIdentifier"}
+
 // A provider's create is carried to the payer's Subscription endpoint, at
 // every level, with its channel re-keyed to the payer gateway's notification
-// address for the provider (E-19), when its org-identifier names the
-// provider's attested NPI, with or without its system; the forward names the
-// provider in no header of the network's (the PAS topic registers none).
+// address for the provider (E-19), when its organization filter, under either
+// name, names the provider's attested NPI, with or without its system, the
+// filter carried as sent; the forward names the provider the network
+// authenticated, and its attested NPI, in exactly one RequesterHeader, as
+// every call within a provider's PAS leg does.
 func TestPASSubscribe_CreateNamingTheAttestedNPIIsCarried(t *testing.T) {
 	for _, level := range allLevels {
 		for name, filter := range map[string]string{
 			"bare value":   pasProviderNPI,
 			"system|value": "http://hl7.org/fhir/sid/us-npi|" + pasProviderNPI,
 		} {
-			t.Run(level.String()+"/"+name, func(t *testing.T) {
-				sys := newSubStore(t)
-				p := newPASSubPayer(t, level, sys, nil)
-				sub := pasSubscriptionJSON(func(s string) string {
-					return strings.Replace(s, "org-identifier="+pasProviderNPI, "org-identifier="+filter, 1)
+			for _, spelling := range pasOrgFilterSpellings {
+				t.Run(level.String()+"/"+spelling+"/"+name, func(t *testing.T) {
+					sys := newSubStore(t)
+					p := newPASSubPayer(t, level, sys, nil)
+					sub := pasSubscriptionJSON(func(s string) string {
+						return strings.Replace(s, "org-identifier="+pasProviderNPI, spelling+"="+filter, 1)
+					})
+					a := p.subscribe(t, pasCreateFrame(t, sub))
+					if a.status/100 != 2 || !a.framed {
+						t.Fatalf("answer %d %s, want the payer system's 2xx", a.status, a.body)
+					}
+					calls := sys.calls()
+					if len(calls) != 1 || calls[0].method != http.MethodPost || calls[0].requestURI != "/fhir/Subscription" {
+						t.Fatalf("calls %+v, want one POST /fhir/Subscription", calls)
+					}
+					if v, want := calls[0].header.Values(RequesterHeader), `provider-x; identifiers="http://hl7.org/fhir/sid/us-npi|`+pasProviderNPI+`"`; len(v) != 1 || v[0] != want {
+						t.Errorf("the forward carried %s %q, want exactly %q", RequesterHeader, v, want)
+					}
+					body := string(calls[0].body)
+					if !strings.Contains(body, pasIngressBase+"/notify/pas/provider-x/") {
+						t.Errorf("the forwarded channel names no notification address for provider-x under the ingress: %s", body)
+					}
+					if strings.Contains(body, pasProviderEndpoint) || strings.Contains(body, "ehr-secret") {
+						t.Errorf("the provider's own endpoint or header reached the payer's system: %s", body)
+					}
+					if !strings.Contains(body, `"valueString":"`+spelling+"="+filter+`"`) {
+						t.Errorf("the filter was not carried as sent: %s", body)
+					}
 				})
-				a := p.subscribe(t, pasCreateFrame(t, sub))
-				if a.status/100 != 2 || !a.framed {
-					t.Fatalf("answer %d %s, want the payer system's 2xx", a.status, a.body)
-				}
-				calls := sys.calls()
-				if len(calls) != 1 || calls[0].method != http.MethodPost || calls[0].requestURI != "/fhir/Subscription" {
-					t.Fatalf("calls %+v, want one POST /fhir/Subscription", calls)
-				}
-				if v := calls[0].header.Values(RequesterHeader); len(v) != 0 {
-					t.Errorf("the forward carried %s %q: the PAS topic registers no such header", RequesterHeader, v)
-				}
-				body := string(calls[0].body)
-				if !strings.Contains(body, pasIngressBase+"/notify/pas/provider-x/") {
-					t.Errorf("the forwarded channel names no notification address for provider-x under the ingress: %s", body)
-				}
-				if strings.Contains(body, pasProviderEndpoint) || strings.Contains(body, "ehr-secret") {
-					t.Errorf("the provider's own endpoint or header reached the payer's system: %s", body)
-				}
-				if !strings.Contains(body, "org-identifier="+filter) {
-					t.Errorf("the filter was not carried as sent: %s", body)
-				}
-			})
+			}
 		}
 	}
 }
 
-// A create whose org-identifier names an identifier the registry does not
-// attest for the provider, with or without a system, is refused 403 on
-// authority, at every level, and nothing reaches the payer's system.
+// A create whose organization filter, under either name, names an identifier
+// the registry does not attest for the provider, with or without a system, is
+// refused 403 on authority, at every level, and nothing reaches the payer's
+// system.
 func TestPASSubscribe_CreateNamingAnotherIdentifierIsRefused(t *testing.T) {
 	for _, level := range allLevels {
 		for name, filter := range map[string]string{
 			"bare value":   "1111111111",
 			"system|value": "http://hl7.org/fhir/sid/us-npi|1111111111",
 		} {
-			t.Run(level.String()+"/"+name, func(t *testing.T) {
-				sys := newSubStore(t)
-				p := newPASSubPayer(t, level, sys, nil)
-				sub := pasSubscriptionJSON(func(s string) string {
-					return strings.Replace(s, "org-identifier="+pasProviderNPI, "org-identifier="+filter, 1)
+			for _, spelling := range pasOrgFilterSpellings {
+				t.Run(level.String()+"/"+spelling+"/"+name, func(t *testing.T) {
+					sys := newSubStore(t)
+					p := newPASSubPayer(t, level, sys, nil)
+					sub := pasSubscriptionJSON(func(s string) string {
+						return strings.Replace(s, "org-identifier="+pasProviderNPI, spelling+"="+filter, 1)
+					})
+					a := p.subscribe(t, pasCreateFrame(t, sub))
+					if a.status != http.StatusForbidden || !strings.Contains(string(a.body), "attested") {
+						t.Fatalf("answer %d %s, want 403 naming the provider's attested identifiers", a.status, a.body)
+					}
+					wantRefusal(t, p.got.only(t), http.StatusForbidden, RefusedByPayerGateway, RefusalAuthority)
+					if c := sys.calls(); len(c) != 0 {
+						t.Fatalf("the payer's system was called: %+v", c)
+					}
 				})
-				a := p.subscribe(t, pasCreateFrame(t, sub))
-				if a.status != http.StatusForbidden || !strings.Contains(string(a.body), "attested") {
-					t.Fatalf("answer %d %s, want 403 naming the provider's attested identifiers", a.status, a.body)
-				}
-				wantRefusal(t, p.got.only(t), http.StatusForbidden, RefusedByPayerGateway, RefusalAuthority)
-				if c := sys.calls(); len(c) != 0 {
-					t.Fatalf("the payer's system was called: %+v", c)
-				}
-			})
+			}
 		}
 	}
 }

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-var literalJava = []string{"java", "--class-path", "/app/main.war", "-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes", "org.springframework.boot.loader.PropertiesLauncher"}
+var literalJava = []string{"java", "--class-path", "/app/main.war", "-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes", "org.springframework.boot.loader.launch.PropertiesLauncher"}
 
 func TestOwnedLaunchPreservesLiteralInputs(t *testing.T) {
 	extra := []string{"argument with spaces", "$literal;unchanged", "", "--hapi.fhir.fhir_version=R4"}

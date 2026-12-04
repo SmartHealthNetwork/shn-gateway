@@ -61,11 +61,11 @@ const (
 // name one payer. The payer's Organization is looked up among the request's
 // own prefetch values and, for a coverage read from the system of record, in
 // that system; for one read through the request's fhirServer, there (one
-// read, fhirServerPayor). For a coverage the EHR sent naming its payor by
-// reference alone (as the coverage template, which asks for no _include,
-// lets it), the Organization is read only to route (sentPayorResolver): a
-// payor nothing resolves is refused 422 with its reason and the remedy that
-// would resolve that reference (unresolvedPayor), a refused
+// read of each, up to five, fhirServerPayor). For a coverage the EHR sent
+// naming its payor by reference alone (as the coverage template, which asks
+// for no _include, lets it), the Organization is read only to route
+// (sentPayorResolver): a payor nothing resolves is refused 422 with its
+// reason and the remedy that would resolve that reference (unresolvedPayor), a refused
 // fhirServer read of it with the read's status and reason under that
 // coverage's prefix (sentPayorRefusal), and a failed system-of-record read
 // with the system-of-record failure status.
@@ -393,7 +393,7 @@ func (g *Gateway) handleDTRIngress(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	prepared, status, msg := g.prepareDTRPackageRequest(r.Context(), body)
+	prepared, status, msg := g.prepareDTRPackageRouting(r.Context(), body)
 	if status != 0 {
 		writeJSON(w, status, map[string]string{"error": msg})
 		return
@@ -422,6 +422,25 @@ func (g *Gateway) handleDTRIngress(w http.ResponseWriter, r *http.Request) {
 	child := g.ingressCorrelation(w, r)
 	route, ok := g.selectLegLineOrFail(r.Context(), w, recipient, legType, child, carriedRequest)
 	if !ok {
+		return
+	}
+	// Every routing rule has judged the request, the line it is carried at
+	// included: an opt-in check that refuses it (prepareDTRPackageRequest's
+	// held refusal) is answered now, recorded by that check's rule, before
+	// anything is sent.
+	if h := prepared.held; h != nil {
+		exchangeOf(r.Context()).refusing(RefusalConformance)
+		writeJSON(w, h.status, map[string]string{"error": h.msg})
+		return
+	}
+	// Only now is the request filled (the Patient record, under enrichment)
+	// and built: nothing is read for a request a routing rule refuses, and a
+	// fill that refuses (the fill fence at every level, any other failure at
+	// strict) is judged after every routing rule. The recipient's key, the
+	// envelope's size and the leg's authorization are judged as it is sealed
+	// and sent, after both.
+	if status, msg := prepared.completeDTRRequest(r.Context()); status != 0 {
+		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
 	r = r.WithContext(withFindingContext(r.Context(), findingContext{
@@ -504,6 +523,10 @@ func (g *Gateway) handleDTRIngress(w http.ResponseWriter, r *http.Request) {
 	// The adaptive addresses the payer's gateway issued are re-keyed to this
 	// gateway, so the client's next-question rounds stay on the network (E-12).
 	rekeyed := g.rekeyPackageAnswer(r.Context(), answer, recipient, route.Token, stated, body)
+	// Which payer issued each canonical the answer carries, at the line it
+	// was carried at, so a later round naming its Questionnaire routes to
+	// that payer (the issuer record, workstream_pa_dtr_issuer.go).
+	g.recordDTRIssuers(pkgJSON, recipient, shnsdk.LineOf(route.Token))
 	g.recordLeg(ex.ID, leg.Project(child, "ok"))
 	g.writeRelayedAnswer(w, stated, ct, rekeyed, dtrAnswerKey)
 	// The line the answer is written in, as adaptAnswer wrote it: the routed
@@ -534,9 +557,19 @@ func (g *Gateway) handlePASIngress(w http.ResponseWriter, r *http.Request) {
 	// below strict it is read past (the facts hold every value that fit), so an
 	// amendment still picks the update leg; at strict the read fails as it always
 	// has. Nothing is recorded here: the payer's gateway judges the update.
-	f, fstatus, _ := readConformantPASUpdateFacts(body, func(rule string) bool {
+	f, fstatus, fmsg := readConformantPASUpdateFacts(body, func(rule string) bool {
 		return g.conformance().Decide(KindContent, rule, VerdictInvalid) == Refuse
 	})
+	// An entry that cannot be read and could itself be a Claim, before any
+	// Claim carrying related[] is read, may be the amendment's operative
+	// Claim: which leg the request takes, and the authority it binds, cannot
+	// be read (authority, at every level). One that cannot be a Claim leaves
+	// the leg to the entries read.
+	if fstatus == 0 && f.claimMayBeUnread {
+		exchangeOf(r.Context()).refusingFor(RefusalAuthority, reasonPASAmendmentMayBeUnread)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errPASAmendmentMayBeUnread})
+		return
+	}
 	leg := "pas-claim"
 	if fstatus == 0 && f.relatedClaim != "" {
 		leg = "pas-claim-update"
@@ -560,9 +593,19 @@ func (g *Gateway) handlePASIngress(w http.ResponseWriter, r *http.Request) {
 	// minimized ParseClaimBundle path is retired here — a real Da Vinci partner sends the full
 	// conformant bundle (Patient + Coverage + payor Org + …), which ParseClaimBundle rejects. The
 	// minimized pas-claim leg stays for the SDK / 8-scenario origination path (originate.go).
-	pci, status, msg := g.ingressPASNativeSubjectPCIContext(r.Context(), body)
+	pci, held, status, msg := g.ingressPASNativeSubject(r.Context(), body)
 	if status != 0 {
 		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	// The leg-pick read refused the bundle on a network rule the subject
+	// read does not judge (a Claim whose related[] it cannot read, so which
+	// leg the request takes, and the authority it binds, cannot be read):
+	// answered at every level, before anything is sent. A request sent on
+	// regardless would go as a submission whatever it amends.
+	if fstatus != 0 {
+		exchangeOf(r.Context()).refusingFor(f.refusal, f.reason)
+		writeJSON(w, fstatus, map[string]string{"error": fmsg})
 		return
 	}
 	// Route off the INBOUND bundle's Coverage (Case 2): a conformant $submit carries the patient's
@@ -578,6 +621,23 @@ func (g *Gateway) handlePASIngress(w http.ResponseWriter, r *http.Request) {
 	recipient, payers, note, status, msg, reason := g.pasIngressRecipient(r, body)
 	if status != 0 {
 		refusePASRouting(w, r, status, msg, reason)
+		return
+	}
+	// The line the request is carried at, selected once (selectLegToken, as
+	// OriginateLeg would for a leg whose caller names none) and handed to
+	// OriginateLeg as the leg's ProfileID below, so nothing selects it twice.
+	// It is a network rule: a payer that shares no line with this gateway
+	// where it requires one (REQUIRE_SHARED_LINE) is refused on routing at
+	// every level. Routing has judged the request, that line included, before
+	// an opt-in refusal its subject read held is answered, before anything is
+	// sent; never on the held check's rule.
+	lineToken, lineErr := g.selectLegToken(recipient, leg)
+	if held != nil {
+		if lineErr != nil && g.relayOriginationError(w, lineErr) {
+			return
+		}
+		status, msg := answerPASHeld(r.Context(), held)
+		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
 	scope.leg = leg
@@ -629,7 +689,8 @@ func (g *Gateway) handlePASIngress(w http.ResponseWriter, r *http.Request) {
 		LegType: leg, CorrelationID: child, Seam: "provider-ingress", Whose: "own",
 	}))
 	// D-7 census, adjudicated 2026-08-14 — this site DELIBERATELY STAYS on
-	// OriginateLeg's arm-1-only empty-ProfileID backfill while its CRD and
+	// OriginateLeg's arm-1-only selection (selectLegToken, made above and
+	// handed to OriginateLeg as the leg's ProfileID) while its CRD and
 	// DTR-fetch siblings in this same driver were promoted to select-before-build.
 	// The reason is contract-specific, not driver-specific: `body` is the
 	// partner's PAS Bundle relayed VERBATIM, and pa.pas is LINE-SENSITIVE (a 2.2
@@ -657,8 +718,17 @@ func (g *Gateway) handlePASIngress(w http.ResponseWriter, r *http.Request) {
 	g.notePASPayer(note, leg, child)
 	var stated statedAnswer
 	var answerType string
-	crJSON, err := g.OriginateLeg(withStatedAnswerSink(withAnswerMediaTypeSink(observationContext, &answerType), &stated), r, recipient, leg, pci, child, "",
-		Content{WorkstreamType: workstreamPA, Payload: request, Carried: true, OnBehalf: builder != ""})
+	// The line selected above: OriginateLeg's own refusal when none carries
+	// the leg (its leg.refused event, then the error it would return), else
+	// the leg carried at that line, which OriginateLeg does not select again.
+	var crJSON []byte
+	err := lineErr
+	if err != nil {
+		g.observeLegRefused(leg, child, recipient, err)
+	} else {
+		crJSON, err = g.OriginateLeg(withStatedAnswerSink(withAnswerMediaTypeSink(observationContext, &answerType), &stated), r, recipient, leg, pci, child, "",
+			Content{WorkstreamType: workstreamPA, Payload: request, Carried: true, OnBehalf: builder != "", ProfileID: lineToken})
+	}
 	responseObservation = append([]byte(nil), crJSON...)
 	var relayed *RelayError
 	if errors.As(err, &relayed) {

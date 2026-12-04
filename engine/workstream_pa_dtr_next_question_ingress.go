@@ -31,7 +31,14 @@ import (
 //   - POST /dtr/fetch-server/{payer}/{line}/{tag}/Questionnaire/$next-question:
 //     a questionnaireAdaptive of true, made explicit for a payer;
 //   - POST /Questionnaire/$next-question: the plain route, which names no
-//     payer (a $next-question round carries no member, order or coverage).
+//     payer (a $next-question round carries no member, order or coverage). It
+//     is routed by the one adaptive address this gateway issued that the
+//     round's Questionnaire carries, and, where it carries none, by the payer
+//     whose package answer this gateway carried that Questionnaire in (the
+//     issuer record, workstream_pa_dtr_issuer.go). A round routed by its
+//     issuer names no address: the payer's gateway delivers it at its own
+//     DTR base, as the client's round reaches a payer it is connected to
+//     directly.
 //
 // A round that passes every check this gateway makes, in order, is forwarded
 // to its payer naming the address it was called at (operationSubpath); the
@@ -54,8 +61,16 @@ const (
 	patternDTRNextQuestionFetchServer = "POST /dtr/fetch-server/{payer}/{line}/{tag}/Questionnaire/$next-question"
 	patternDTRNextQuestionPlain       = "POST /Questionnaire/$next-question"
 
-	errNextQuestionNoPayer = "a $next-question round names no payer: it carries no member, order or coverage to route by. " +
+	errNextQuestionNoPayer = "a $next-question round names no payer: it carries no member, order or coverage to route by, " +
+		"no adaptive address this gateway issued, and no Questionnaire this gateway carried in a payer's package. " +
 		"Fetch the questionnaire package through this gateway and call the questionnaireAdaptive address it returns"
+	errNextQuestionIssuerConflicted = "the round's Questionnaire was carried in more than one payer's package, so it names no one payer: " +
+		"call the questionnaireAdaptive address the package returned"
+	errNextQuestionIssuerNotAPayer = "the payer whose package carried the round's Questionnaire is not a registered payer: " +
+		"fetch the questionnaire package again"
+	// The bound is MaxDTRIssuersPerAnswer (TestDTRIssuer_ARoundsLookupsAreBounded pins the text to it).
+	errNextQuestionIssuerTooMany = "the round names more than 256 Questionnaires, more than a questionnaire package records, " +
+		"so it names no one payer: call the questionnaireAdaptive address the package returned"
 	errNextQuestionUnknownPayer = "the adaptive address names no registered payer"
 	errNextQuestionNoSubpath    = "the payer's gateway does not support adaptive addresses yet, so this round cannot be carried on the network"
 	errNextQuestionTwoAddresses = "the round's Questionnaire carries more than one adaptive address this gateway issued, so it names no one payer: " +
@@ -67,6 +82,8 @@ const (
 	errNextQuestionUnheld     = "request patient does not resolve"
 	errNextQuestionMixed      = "inconsistent patient reference in ingress payload"
 	errNextQuestionNotInput   = "parse next-question input failed"
+	errNextQuestionTwoWays    = "the round carries its QuestionnaireResponse in more than one parameter " +
+		"(in, questionnaire-response-in or questionnaire-response): it can be read two ways, so it is not read"
 )
 
 var (
@@ -223,13 +240,28 @@ func (g *Gateway) handleDTRNextQuestionIngress(w http.ResponseWriter, r *http.Re
 			return
 		}
 		body, bodyRead = b, true
-		a, msg, reason := g.plainRoundAddress(b)
-		if msg != "" {
-			refuse(RefusalRouting, http.StatusUnprocessableEntity, msg, reason)
+		a, status, msg, reason := g.plainRoundAddress(b)
+		switch {
+		case status == http.StatusServiceUnavailable:
+			// The gateway's own store is down: its own unavailability,
+			// recorded as its own failure, never a refusal judged on the
+			// round and never read as an unknown issuer.
+			exchangeOf(ctx).ownFailure()
+			writeUnavailable(w, msg)
+			return
+		case msg != "":
+			refuse(RefusalRouting, status, msg, reason)
 			return
 		}
 		addr = a
-		if status, msg, reason := g.nextQuestionPayerRefusal(addr.payer); status != 0 {
+		refusal := g.nextQuestionPayerRefusal
+		if addr.family == "" {
+			// Routed by its issuer, the round names no address, so the
+			// payer's gateway need not read one: framed DTR operations are
+			// enough, as for the package itself.
+			refusal = g.issuerRoundPayerRefusal
+		}
+		if status, msg, reason := refusal(addr.payer); status != 0 {
 			refuse(RefusalRouting, status, msg, reason)
 			return
 		}
@@ -308,10 +340,20 @@ func (g *Gateway) forwardNextQuestionRound(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, adaptFailureStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
-	sub := addr.subpath()
+	// A round routed by its issuer names no address (addr.family is empty):
+	// it is framed with no operationSubpath, and the payer's gateway delivers
+	// it at its own DTR base.
+	var (
+		subpath string
+		round   *dtraddress.Subpath
+	)
+	if addr.family != "" {
+		sub := addr.subpath()
+		subpath, round = sub.String(), &sub
+	}
 	ex := g.exchanges.Begin(workstreamPA)
 	content := Content{WorkstreamType: workstreamPA, ProfileID: route.Token, Route: routeInfoFor(route),
-		Payload: request, Carried: true, Operation: shnsdk.FrameOperationNextQuestion, Subpath: sub.String(),
+		Payload: request, Carried: true, Operation: shnsdk.FrameOperationNextQuestion, Subpath: subpath,
 		MediaType: carriedFHIRMediaType(r.Header.Get("Content-Type"))}
 	var stated statedAnswer
 	var answerType string
@@ -341,7 +383,14 @@ func (g *Gateway) forwardNextQuestionRound(w http.ResponseWriter, r *http.Reques
 	// The round's answer keeps the media type the payer's system stated.
 	ct := writableAnswerMediaType(answerType)
 	relayed := relay.Exact(relay.NewBody(answerJSON, relay.OriginPeerFrame), ct)
-	rekeyed := g.rekeyAnswer(r.Context(), relayed, rekeyContext{payer: addr.payer, line: addr.line, stated: stated, nextQuestion: true, round: &sub})
+	// An address in the answer is re-keyed at the line it is tagged at: the
+	// round's address's line, or, for a round routed by its issuer, the line
+	// this forward was sealed at, which the payer's gateway answers at.
+	rekeyLine := addr.line
+	if addr.family == "" {
+		rekeyLine = shnsdk.LineOf(route.Token)
+	}
+	rekeyed := g.rekeyAnswer(r.Context(), relayed, rekeyContext{payer: addr.payer, line: rekeyLine, stated: stated, nextQuestion: true, round: round})
 	g.recordLeg(ex.ID, leg.Project(child, "ok"))
 	g.writeRelayedAnswer(w, stated, ct, rekeyed, dtrAnswerKey)
 	// The round's answer is in the line its route was sealed at: no answer is
@@ -401,8 +450,12 @@ func (g *Gateway) nextQuestionPayerRefusal(payer string) (int, string, refusalRe
 // (RulePatientMixed), refused at strict only.
 func (g *Gateway) bindNextQuestionRound(r *http.Request, body []byte) (string, int, string) {
 	ctx := r.Context()
-	subject, named, ok := framedNextQuestionSubjectNamed(body)
-	if !ok {
+	subject, named, read := framedNextQuestionSubjectNamed(body)
+	switch read {
+	case nextQuestionReadTwoWays:
+		exchangeOf(ctx).refusingFor(RefusalIntegrity, reasonNextQuestionTwoWays)
+		return "", http.StatusBadRequest, errNextQuestionTwoWays
+	case nextQuestionNotInput:
 		exchangeOf(ctx).refusingFor(RefusalAuthority, reasonNextQuestionNotInput)
 		return "", http.StatusBadRequest, errNextQuestionNotInput
 	}
@@ -496,14 +549,20 @@ func dtrContractLines() map[string]bool {
 // plainRoundAddress is the address a round on the plain route is routed by:
 // the one distinct questionnaireAdaptive valueUrl, on any Questionnaire the
 // round carries, that is an address this gateway issued (under its own
-// ingress base, in the re-key's form). None names no payer; two distinct
-// ones name no one payer; either is refused as routing. The same address
-// twice is one. The one address is checked as a per-payer path is
-// (parseNextQuestionRest): a remainder that is not clean is refused as the
-// path would be.
-func (g *Gateway) plainRoundAddress(body []byte) (nextQuestionAddress, string, refusalReason) {
-	none := func() (nextQuestionAddress, string, refusalReason) {
-		return nextQuestionAddress{}, errNextQuestionNoPayer, reasonNextQuestionNoPayer
+// ingress base, in the re-key's form). Two distinct ones name no one payer
+// and are refused as routing; the same address twice is one. The one address
+// is checked as a per-payer path is (parseNextQuestionRest): a remainder that
+// is not clean is refused as the path would be.
+//
+// A round carrying none is routed by the payer that issued its Questionnaire
+// (roundIssuer): an address naming that payer and the line its package was
+// carried at, and no family, so no operationSubpath. A Questionnaire the
+// record does not hold names no payer; one two payers' packages carried names
+// no one payer; either is refused as routing. A record that cannot be read
+// is 503, never read as either.
+func (g *Gateway) plainRoundAddress(body []byte) (nextQuestionAddress, int, string, refusalReason) {
+	none := func() (nextQuestionAddress, int, string, refusalReason) {
+		return nextQuestionAddress{}, http.StatusUnprocessableEntity, errNextQuestionNoPayer, reasonNextQuestionNoPayer
 	}
 	d, err := relay.Doc(relay.NewBody(body, relay.OriginIngressRequest))
 	if err != nil {
@@ -526,20 +585,46 @@ func (g *Gateway) plainRoundAddress(body []byte) (nextQuestionAddress, string, r
 	}
 	switch len(found) {
 	case 0:
+		rec, look, err := g.roundIssuer(d)
+		switch {
+		case errors.Is(err, errDTRIssuerTooManyCanonicals):
+			return nextQuestionAddress{}, http.StatusUnprocessableEntity, errNextQuestionIssuerTooMany, reasonNextQuestionIssuerTooMany
+		case err != nil:
+			return nextQuestionAddress{}, http.StatusServiceUnavailable, err.Error(), ""
+		case look == DTRIssuerConflicted:
+			return nextQuestionAddress{}, http.StatusUnprocessableEntity, errNextQuestionIssuerConflicted, reasonNextQuestionIssuerConflicted
+		case look == DTRIssuerFound:
+			return nextQuestionAddress{payer: rec.Payer, line: rec.Line}, 0, "", ""
+		}
 		return none()
 	case 1:
 	default:
-		return nextQuestionAddress{}, errNextQuestionTwoAddresses, reasonNextQuestionTwoAddresses
+		return nextQuestionAddress{}, http.StatusUnprocessableEntity, errNextQuestionTwoAddresses, reasonNextQuestionTwoAddresses
 	}
 	for _, is := range found {
 		if !dtraddress.CleanRemainder(is.Remainder) {
-			return nextQuestionAddress{}, errNextQuestionAddress, reasonNextQuestionAddress
+			return nextQuestionAddress{}, http.StatusUnprocessableEntity, errNextQuestionAddress, reasonNextQuestionAddress
 		}
 		a := nextQuestionAddress{family: is.Family, payer: is.Payer, line: is.Line, tag: is.Tag}
 		if is.Remainder != "" {
 			a.remainder = strings.Split(strings.TrimPrefix(is.Remainder, "/"), "/")
 		}
-		return a, "", ""
+		return a, 0, "", ""
 	}
 	return none()
+}
+
+// issuerRoundPayerRefusal is the routing refusal of a round routed by its
+// issuer to payer: a registered payer, then framed DTR operations (the
+// package route's own refusal). The round names no address, so the payer's
+// gateway need not declare v1opsub.
+func (g *Gateway) issuerRoundPayerRefusal(payer string) (int, string, refusalReason) {
+	entry, ok := g.cfg.Reg.Lookup(payer)
+	if !ok || entry.Role != "payer" {
+		return http.StatusUnprocessableEntity, errNextQuestionIssuerNotAPayer, reasonNextQuestionIssuerNotAPayer
+	}
+	if status, msg := g.framedDTRRefusal(payer); status != 0 {
+		return status, msg, reasonFramedDTRUnsupported
+	}
+	return 0, "", ""
 }

@@ -115,6 +115,30 @@ func TestIngressHubUnreachableIsTheRoutingFailure(t *testing.T) {
 	}
 }
 
+// The same at every level, none included: an unreachable Hub is the network's
+// own failure, so no level changes what the EHR receives. CRD matrix row
+// CRD-impl-1.
+func TestIngressHubUnreachableIsTheRoutingFailureAtEveryLevel(t *testing.T) {
+	for _, level := range allLevels {
+		t.Run(level.String(), func(t *testing.T) {
+			env := newInProcessExchange(t)
+			env.originator.cfg.ConformanceEnforcement = level
+			base := env.originator.cfg.Client.Transport
+			env.originator.cfg.Client.Transport = diagnosticRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, "/route") {
+					return nil, io.ErrUnexpectedEOF
+				}
+				return base.RoundTrip(r)
+			})
+			rec := httptest.NewRecorder()
+			env.originator.withIngressCorrelation(env.originator.handleCRDIngress)(rec, env.crdIngressRequest(t))
+			if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "hub routing failed") {
+				t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 // A connection to the Hub that fails after the request was written may have
 // been forwarded: it is reported as possibly received, never as the routing
 // failure a caller would resend.

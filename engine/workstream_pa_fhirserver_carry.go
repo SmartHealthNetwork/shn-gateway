@@ -35,8 +35,8 @@ import (
 // coverageCarry is what a CDS Hooks request whose coverage was read through
 // its own fhirServer keeps until it is routed: the EHR's body and its
 // structure, the edits already decided (E-01's removals, and any other), the
-// read's answer and the fence it passed. The payor Organization routing may
-// read is read during routing, so the request is built only then
+// read's answer and the fence it passed. The payor Organizations routing may
+// read are read during routing, so the request is built only then
 // (carryFHIRServerCoverage).
 type coverageCarry struct {
 	body relay.Body
@@ -58,7 +58,7 @@ type coverageCarry struct {
 // leaves the provider as, when its coverage was read through its own
 // fhirServer: the edits already decided (E-01) and prefetch.coverage
 // inserted (E-07), the searchset fhirServerCoverageValue writes from the
-// read and the payor Organization routing read, if any. A request whose
+// read and the payor Organizations routing read, if any. A request whose
 // coverage came from anywhere else was built before routing and is left as
 // it is. It is called only once the request is routed: a refused request
 // builds nothing and sends nothing.

@@ -123,9 +123,7 @@ func TestSubjectResource_ASubjectWithDemographicsBesideAParty(t *testing.T) {
 // patient-consistency check, keyed "v<variant> <leg> rel=<extra Patient> demo=<subject
 // demographics> <side>".
 var partyStrictFirst = map[string]refusal{
-	"v1 crd rel=true demo=true provider":  {http.StatusForbidden, "inconsistent patient reference in ingress payload"},
-	"v2 pas rel=true demo=true provider":  {http.StatusForbidden, "inconsistent patient in PAS bundle"},
-	"v2 pas rel=true demo=true payer":     {http.StatusForbidden, "inconsistent patient in PAS bundle"},
-	"v2 pas rel=true demo=false provider": {http.StatusForbidden, "inconsistent patient in PAS bundle"},
-	"v2 pas rel=true demo=false payer":    {http.StatusForbidden, "inconsistent patient in PAS bundle"},
+	"v1 crd rel=true demo=true provider": {http.StatusForbidden, "inconsistent patient reference in ingress payload"},
+	"v2 pas rel=true demo=true provider": {http.StatusForbidden, "inconsistent patient in PAS bundle"},
+	"v2 pas rel=true demo=true payer":    {http.StatusForbidden, "inconsistent patient in PAS bundle"},
 }

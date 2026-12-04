@@ -428,6 +428,56 @@ func TestLevelCRDIngress_FillSucceedsAtEveryLevel(t *testing.T) {
 	}
 }
 
+// With the participant opted in to the fill (ENRICH_NATIVE_REQUESTS), at every
+// level: the coverage the gateway obtains carries its payor Organization, and
+// an obtained device history the order's performer, each as the system of
+// record included it, from a search that is the advertised template's own
+// filter with the include. CRD matrix rows CRD-foundation-v210-119,
+// CRD-cap-client-Organization-read and CDSH-prefetch-template-24, at the opt-in.
+func TestLevelCRDIngress_FillCarriesTheIncludedPayorAndPerformerAtEveryLevel(t *testing.T) {
+	cov := "{ \"resourceType\" : \"Coverage\", \"id\" : \"cov-9\", \"status\" : \"active\",\n  \"beneficiary\" : { \"reference\" : \"Patient/" + prefetchSoRID + "\" },\n  \"payor\" : [ { \"reference\" : \"Organization/pay-9\" } ] }"
+	org := "{ \"resourceType\" : \"Organization\", \"id\" : \"pay-9\",\n  \"identifier\" : [ { \"system\" : \"urn:oid:2.16.840.1.113883.6.300\", \"value\" : \"00001\" } ] }"
+	order := "{ \"resourceType\" : \"DeviceRequest\", \"id\" : \"dr-9\", \"status\" : \"on-hold\", \"intent\" : \"order\",\n  \"codeCodeableConcept\" : { \"text\" : \"oxygen\" },\n  \"subject\" : { \"reference\" : \"Patient/" + prefetchSoRID + "\" },\n  \"performer\" : { \"reference\" : \"Organization/sup-9\" } }"
+	supplier := "{ \"resourceType\" : \"Organization\", \"id\" : \"sup-9\", \"name\" : \"Supplier\" }"
+	for _, level := range allLevels {
+		t.Run("the payor/"+level.String(), func(t *testing.T) {
+			s := newPrefetchSoR()
+			pg := page("", "", sorEntry(cov), `{"fullUrl":"https://sor.example/fhir/Organization/pay-9","resource":`+org+`,"search":{"mode":"include"}}`)
+			s.answer(t, "Coverage", pg)
+			env, rec, _ := levelFillRow(t, s, level, ehrRequest(`"patient":{"resourceType":"Patient","id":"example"}`))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("answer %d %s", rec.Code, rec.Body.String())
+			}
+			v, _ := valueOf(t, sentRequest(t, env), "prefetch", "coverage")
+			if v != sorAssembly(t, "Coverage", pg) || !strings.Contains(v, org+`,"search":{"mode":"include"}`) || strings.Contains(v, "sor.example") {
+				t.Fatalf("coverage = %s: want the payor Organization exactly, as an included record, and no system of record address", v)
+			}
+			if want := "Coverage?patient=Patient%2F" + prefetchSoRID + "&status=active&_include=Coverage%3Apayor"; !slices.Contains(firstOf(s.calls()), want) {
+				t.Fatalf("searches = %v, want the coverage template's filter with the payor include: %s", firstOf(s.calls()), want)
+			}
+		})
+		t.Run("the performer/"+level.String(), func(t *testing.T) {
+			s := newPrefetchSoR()
+			pg := page("", "", sorEntry(order), `{"fullUrl":"https://sor.example/fhir/Organization/sup-9","resource":`+supplier+`,"search":{"mode":"include"}}`)
+			s.answer(t, "DeviceRequest", pg)
+			env, rec, _ := levelFillRow(t, s, level, ehrRequest(supported))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("answer %d %s", rec.Code, rec.Body.String())
+			}
+			v, _ := valueOf(t, sentRequest(t, env), "prefetch", "deviceHistory")
+			if v != sorAssembly(t, "DeviceRequest", pg) || !strings.Contains(v, supplier+`,"search":{"mode":"include"}`) {
+				t.Fatalf("deviceHistory = %s: want the order and its performer exactly, as an included record", v)
+			}
+			if want := "DeviceRequest?patient=Patient%2F" + prefetchSoRID + "&status=active,on-hold,completed&_include=DeviceRequest%3Aperformer"; !slices.Contains(firstOf(s.calls()), want) {
+				t.Fatalf("searches = %v, want the device template's filter with the performer include: %s", firstOf(s.calls()), want)
+			}
+		})
+	}
+}
+
+// firstOf is the first of two results.
+func firstOf[A, B any](a A, _ B) A { return a }
+
 // The fill fence is SHN's own edit: a record of another patient read from the
 // system of record is never inserted, at any level.
 func TestLevelCRDIngress_FillFenceRefusesAtEveryLevel(t *testing.T) {

@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-var controlledPrefix = []string{"--class-path", "/app/main.war", "-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes", "org.springframework.boot.loader.PropertiesLauncher"}
+var controlledPrefix = []string{"--class-path", "/app/main.war", "-Dloader.path=main.war!/WEB-INF/classes/,main.war!/WEB-INF/,/app/extra-classes", "org.springframework.boot.loader.launch.PropertiesLauncher"}
 var ownedSuffix = []string{"--server.address=127.0.0.1", "--server.port=18080"}
 
 func controlledAddress(args []string) (string, error) {

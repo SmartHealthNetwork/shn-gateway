@@ -611,6 +611,7 @@ func (g *Gateway) handlePASInquireInbound(w http.ResponseWriter, r *http.Request
 	if !g.carriedRequestAccepted(w, r, legPASClaimInquire, env, tok, answerTok, bundleJSON) {
 		return
 	}
+	g.notePASRequester(r.Context(), bundleJSON, env.Metadata.CorrelationID, "pas-claim-inquire")
 
 	capture := &nativeCertificationCapture{}
 	// The payer's own departures from the operation it answered, reported with the

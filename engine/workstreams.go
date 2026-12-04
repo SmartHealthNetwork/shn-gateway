@@ -891,6 +891,13 @@ type legSpec struct {
 	// RecipientRoles are the roles that may answer the leg: the taxonomy's
 	// response side.
 	RecipientRoles []string
+	// RequesterRoles are the roles that may send the leg's request: the
+	// taxonomy's request side.
+	RequesterRoles []string
+	// StatesRequester says the recipient's gateway names the leg's
+	// authenticated sender to its participant's own system on every call it
+	// makes there within the leg (RequesterHeader, requesterstatement.go).
+	StatesRequester bool
 	// WireName is the leg's name on the wire from wire protocol 2.0.0: the
 	// transaction type with its workstream's prefix (the taxonomy's
 	// stagedName, "pa.pas-claim"). The catalog stays keyed by the flat name.
@@ -954,6 +961,8 @@ type legDetail struct {
 	Subscribe bool
 	// Signal is legSpec.Signal.
 	Signal bool
+	// StatesRequester is legSpec.StatesRequester.
+	StatesRequester bool
 }
 
 // catalogFromTaxonomy derives a workstream's leg catalog from its leg
@@ -995,7 +1004,7 @@ func catalogFromTaxonomy(t legtaxonomy.Taxonomy, name string, detail map[string]
 			Op: l.Request.Operation, RespOp: l.Response.Operation, Scope: l.Scope,
 			Physics: d.Physics, Contract: d.Contract,
 			FrameOperations: frameOperations(l), Seam: d.Seam, WireName: l.StagedName,
-			RecipientRoles: l.Response.Roles, TakenWhenSet: d.TakenWhenSet, ReadPath: d.ReadPath, Subscribe: d.Subscribe, Signal: d.Signal,
+			RecipientRoles: l.Response.Roles, RequesterRoles: l.Request.Roles, StatesRequester: d.StatesRequester, TakenWhenSet: d.TakenWhenSet, ReadPath: d.ReadPath, Subscribe: d.Subscribe, Signal: d.Signal,
 			AnswerEnvelope: l.AnswerEnvelope, Subject: l.Subject,
 		}
 	}

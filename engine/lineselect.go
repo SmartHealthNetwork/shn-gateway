@@ -432,9 +432,16 @@ func (g *Gateway) relayOriginationError(w http.ResponseWriter, err error) bool {
 	if ct == "" && len(re.Body) > 0 {
 		ct = "application/fhir+json"
 	}
-	// The recipient's answer, exactly as it arrived.
+	// The recipient's answer, exactly as it arrived, with the headers it
+	// states (a 429's or a 503's Retry-After among them), each that can be
+	// written; a fault this gateway writes instead states none of them.
 	body := relay.NewBody(re.Body, relay.OriginPeerFrame)
 	k := relay.Key{Leg: re.leg, Role: relay.RoleRequester, Direction: relay.DirectionResponse, Outcome: relay.OutcomeUpstreamError}
-	g.writePayload(w, re.Status, ct, relay.Exact(body, ct), k)
+	headers, notCarried := writableAnswerHeaders(re.Headers)
+	if g.writeAnswer(w, re.Status, ct, headers, relay.Exact(body, ct), k) {
+		for _, value := range notCarried {
+			exchangeOfWriter(w).answerHeaderNotCarried(value)
+		}
+	}
 	return true
 }

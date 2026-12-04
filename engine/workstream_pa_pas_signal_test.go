@@ -124,8 +124,9 @@ func TestPASNotify_ThePayersGatewaysChecks(t *testing.T) {
 			"a CDex Task notification": {pastopic.TokenValue, true, pasEdit(t, base, pastopic.Canonical, "http://hl7.org/fhir/us/davinci-hrex/SubscriptionTopic/Task"),
 				http.StatusBadRequest, RefusalRouting, errPASNotifyNotANotification},
 			// Content rides the notify leg, where the receiver check (N6)
-			// refuses a decision naming no applicationReceiverCode.
-			"a full-resource notification naming no receiver": {pastopic.TokenValue, true, pasEdit(t, base, `{"fullUrl":"`+base+`/ClaimResponse/cr1",`, `{"fullUrl":"`+base+`/ClaimResponse/cr1","resource":{"resourceType":"ClaimResponse","id":"cr1"},`),
+			// refuses a decision whose applicationReceiverCode names another
+			// provider.
+			"a full-resource notification naming another's receiver": {pastopic.TokenValue, true, pasEdit(t, base, `{"fullUrl":"`+base+`/ClaimResponse/cr1",`, `{"fullUrl":"`+base+`/ClaimResponse/cr1","resource":{"resourceType":"ClaimResponse","id":"cr1","extension":[{"url":"`+pastopic.TransmissionIdentifiersURL+`","extension":[{"url":"`+pastopic.ReceiverCode+`","valueString":"1111111111"}]}]},`),
 				http.StatusForbidden, RefusalAuthority, errPASNotifyNotSubscribers},
 			"an additional-context": {pastopic.TokenValue, true, pasEdit(t, base, `{"name":"focus",`, `{"name":"additional-context","valueReference":{"reference":"Patient/p1"}},{"name":"focus",`),
 				http.StatusForbidden, RefusalAuthority, errPASNotifyContext},

@@ -122,9 +122,10 @@ func dtrPackageFor(member string) []byte {
 
 func TestIngressDTR_StrangerRefusedWhenKnownMembersRequired(t *testing.T) {
 	g := &Gateway{cfg: Config{SoR: newCensusSoR(), RequireKnownMembers: true}}
-	_, status, msg := g.prepareDTRPackageRequest(context.Background(), dtrPackageFor(strangerMember))
-	if status != http.StatusForbidden || msg != "request patient does not resolve" {
-		t.Fatalf("known members required, DTR ingress: status=%d msg=%q, want 403 request patient does not resolve", status, msg)
+	// An opt-in check: held until the network rules have judged the request.
+	out, status, msg := g.prepareDTRPackageRouting(context.Background(), dtrPackageFor(strangerMember))
+	if status != 0 || out.held == nil || out.held.status != http.StatusForbidden || out.held.msg != msgDTRPatientDoesNotResolve {
+		t.Fatalf("known members required, DTR ingress: status=%d msg=%q held=%+v, want 403 %q held", status, msg, out.held, msgDTRPatientDoesNotResolve)
 	}
 }
 

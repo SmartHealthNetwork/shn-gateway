@@ -11,6 +11,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"sort"
@@ -20,10 +21,29 @@ import (
 	shnsdk "github.com/SmartHealthNetwork/shn-sdk"
 )
 
+// The texts of the conformant PAS reads' refusals of a Claim Bundle they
+// cannot read (readConformantPASSubjects).
+const (
+	errPASBundleUnreadable     = "parse claim bundle failed"
+	errPASEntryUnreadable      = "parse bundle entry failed"
+	errPASNotABundle           = "PAS request is not a Bundle"
+	errPASNoClaimPatient       = "PAS bundle missing Claim.patient"
+	errPASNoCoverage           = "PAS bundle carries no Coverage"
+	errPASCoverageMayBeUnread  = "PAS bundle's Coverage cannot be read: an entry that cannot be read may be the Coverage the request is routed by"
+	errPASAmendmentMayBeUnread = "PAS bundle has an entry that cannot be read and may be a Claim: whether it amends a prior authorization cannot be read"
+)
+
 // conformantPASSubjects holds what the conformant PAS bind extracted: the bound member and the QR/
 // DiagnosticReport facts an in-process adjudicator needs (the live relay leaves adjudication to the RI).
 type conformantPASSubjects struct {
 	member string // the bound member id (Claim.patient, sans "Patient/")
+	// refusal and reason name the network primitive, and the fixed reason, a
+	// refusal the read made at every level (status != 0) is recorded on.
+	refusal string
+	reason  refusalReason
+	// held is an opt-in refusal the bundle met, answered by the caller once
+	// its network rules have judged the request (precedence).
+	held *heldRefusal
 	// noMember is the binding's refusal when Claim.patient resolves to a Patient
 	// that holds no member key (errPatientCarriesNoMember); member is then "".
 	noMember error
@@ -38,7 +58,11 @@ type conformantPASSubjects struct {
 // the name the SDK's and the reference payer mirror's twin parsers cite, and
 // as the whole-strictness read the goldens and the twin-fence tests pin.
 func parseConformantPASSubjects(bundleJSON []byte) (conformantPASSubjects, int, string) {
-	return readConformantPASSubjects(bundleJSON, true, func(string) bool { return true })
+	s, status, msg := readConformantPASSubjects(bundleJSON, true, func(string) bool { return true })
+	if status == 0 && s.held != nil {
+		return conformantPASSubjects{}, s.held.status, s.held.msg
+	}
+	return s, status, msg
 }
 
 // readConformantPASSubjects does ONE pass over a conformant PAS Claim Bundle, indexing entries by
@@ -68,17 +92,37 @@ func parseConformantPASSubjects(bundleJSON []byte) (conformantPASSubjects, int, 
 // (RulePatientMixed). A defect that does not refuse leaves the bundle bound to
 // Claim.patient.
 func readConformantPASSubjects(bundleJSON []byte, coverageAddresses bool, refuses func(rule string) bool) (conformantPASSubjects, int, string) {
+	// A network refusal: every level, on its primitive, with the fixed reason
+	// the provider's ingress records before the Hub.
+	network := func(rule string, reason refusalReason, status int, msg string) (conformantPASSubjects, int, string) {
+		return conformantPASSubjects{refusal: rule, reason: reason}, status, msg
+	}
+	var limit *relay.LimitError
+	switch err := scanMessage(bundleJSON); {
+	case err == nil:
+	case errors.Is(err, relay.ErrDuplicateKey):
+		// Read two ways: integrity.
+		return network(RefusalIntegrity, reasonPASBundleUnreadable, http.StatusBadRequest, errPASBundleUnreadable)
+	case errors.As(err, &limit):
+		return network(RefusalLimit, reasonPASBundlePastLimits, http.StatusBadRequest, string(reasonPASBundlePastLimits)+": it "+limit.Limit())
+	default:
+		// No patient can be read: authority.
+		return network(RefusalAuthority, reasonPASBundleUnreadable, http.StatusBadRequest, errPASBundleUnreadable)
+	}
 	var probe struct {
-		ResourceType string `json:"resourceType"`
-		Entry        []struct {
-			Resource json.RawMessage `json:"resource"`
-		} `json:"entry"`
+		ResourceType string          `json:"resourceType"`
+		Entry        json.RawMessage `json:"entry"`
 	}
 	if err := decodeMessage(bundleJSON, &probe); err != nil {
-		return conformantPASSubjects{}, http.StatusBadRequest, "parse claim bundle failed"
+		return network(RefusalAuthority, reasonPASBundleUnreadable, http.StatusBadRequest, errPASBundleUnreadable)
 	}
 	if probe.ResourceType != "Bundle" {
-		return conformantPASSubjects{}, http.StatusBadRequest, "PAS request is not a Bundle"
+		return network(RefusalAuthority, reasonPASNotABundle, http.StatusBadRequest, errPASNotABundle)
+	}
+	var entries []json.RawMessage
+	if len(probe.Entry) > 0 && string(probe.Entry) != "null" && json.Unmarshal(probe.Entry, &entries) != nil {
+		// No entry, the Claim's among them, can be read: authority.
+		return network(RefusalAuthority, reasonPASBundleUnreadable, http.StatusBadRequest, errPASBundleUnreadable)
 	}
 	var (
 		s                          conformantPASSubjects
@@ -89,19 +133,26 @@ func readConformantPASSubjects(bundleJSON []byte, coverageAddresses bool, refuse
 		drSubject                  string
 		covJSON, drJSON            []byte
 		haveClaim, haveSR, haveCov bool
+		// unread is an entry after the Claim that cannot be read; one before
+		// the first Coverage may be the Coverage the request is routed by.
+		unread, unreadBeforeCoverage bool
 	)
-	for _, e := range probe.Entry {
-		// The patient-bearing members are read by their exact names: a member
-		// that matches one only when case is ignored is refused, because the
-		// recipient would not read it.
-		var rt struct {
-			ResourceType string          `json:"resourceType"`
-			Patient      json.RawMessage `json:"patient"`
-			Subject      json.RawMessage `json:"subject"`
-			Beneficiary  json.RawMessage `json:"beneficiary"`
-		}
-		if err := decodeMessage(e.Resource, &rt); err != nil {
-			return conformantPASSubjects{}, http.StatusBadRequest, "parse bundle entry failed"
+	// The entries are read in document order. One that cannot be read before
+	// the Claim leaves the patient unread, so the subject cannot be bound
+	// (authority). After it, the entry is passed over and the walk goes on:
+	// what is left unread is the request's own shape, judged once the
+	// network rules have judged the request.
+	for _, raw := range entries {
+		e, rt, ok := readPASEntry(raw)
+		if !ok {
+			if !haveClaim {
+				return network(RefusalAuthority, reasonPASEntryUnreadable, http.StatusBadRequest, errPASEntryUnreadable)
+			}
+			unread = true
+			// Only an entry that could itself be a Coverage may be the one the
+			// request is routed by; one that cannot is the bundle's own shape.
+			unreadBeforeCoverage = unreadBeforeCoverage || (!haveCov && couldBeCoverage(raw))
+			continue
 		}
 		ref := func(field string) string {
 			raw := map[string]json.RawMessage{"patient": rt.Patient, "subject": rt.Subject, "beneficiary": rt.Beneficiary}[field]
@@ -138,21 +189,22 @@ func readConformantPASSubjects(bundleJSON []byte, coverageAddresses bool, refuse
 			// Patient / Organization / Practitioner / PractitionerRole / Provenance — tolerated.
 		}
 	}
+	// The network rules first, at every level: a Claim that names no patient
+	// (authority), and, where the Coverage's payor addresses the request
+	// (coverageAddresses), a bundle that carries no Coverage or whose first
+	// readable Coverage comes after an entry that cannot be read, which may
+	// itself be the Coverage the request is routed by (routing).
 	if !haveClaim || claimPat == "" {
-		return conformantPASSubjects{}, http.StatusBadRequest, "PAS bundle missing Claim.patient"
+		return network(RefusalAuthority, reasonPASNoClaimPatient, http.StatusBadRequest, errPASNoClaimPatient)
 	}
-	if !haveSR && refuses(RuleRequestShape) {
-		return conformantPASSubjects{}, http.StatusBadRequest, "PAS bundle missing order (ServiceRequest or DeviceRequest)"
+	// An entry that cannot be read and could be the Coverage comes first: a
+	// bundle whose only Coverage cannot be read may carry one, so it is
+	// never told it carries none (unknown, not absent).
+	if coverageAddresses && unreadBeforeCoverage {
+		return network(RefusalRouting, reasonPASCoverageMayBeUnread, http.StatusBadRequest, errPASCoverageMayBeUnread)
 	}
-	// No Coverage at all is addressing where the Coverage's payor addresses
-	// the request (coverageAddresses), refused at every level, and the
-	// request's own shape where it does not; a Coverage without a beneficiary
-	// is the request's own shape.
-	if !haveCov && (coverageAddresses || refuses(RuleRequestShape)) {
-		return conformantPASSubjects{}, http.StatusBadRequest, "PAS bundle carries no Coverage"
-	}
-	if haveCov && covBene == "" && refuses(RuleRequestShape) {
-		return conformantPASSubjects{}, http.StatusBadRequest, "PAS bundle missing Coverage.beneficiary"
+	if coverageAddresses && !haveCov {
+		return network(RefusalRouting, reasonPASNoCoverage, http.StatusBadRequest, errPASNoCoverage)
 	}
 	// Claim.patient names the patient by FHIR's reference grammar. A
 	// requester may write a bundle's references absolute
@@ -168,6 +220,37 @@ func readConformantPASSubjects(bundleJSON []byte, coverageAddresses bool, refuse
 	}
 	if memberNamesNoOne(member) {
 		return conformantPASSubjects{member: member}, 0, ""
+	}
+	// Then the opt-in checks, each handed to refuses. The first that refuses
+	// is held (s.held), not answered: the caller answers it once its own
+	// network rules have judged the request (the subject's binding, and on
+	// the provider's side its routing), so a network rule decides first and
+	// a request's recorded rule does not change with the level when one
+	// bites. Nothing after it is judged by an opt-in check, as when it was
+	// answered at once.
+	hold := func(rule string, status int, msg string) {
+		if s.held == nil && refuses(rule) {
+			s.held = &heldRefusal{status, msg}
+		}
+	}
+	// What is left unread after the Claim is the request's own shape: carried
+	// below structural. It may be the order or the Coverage the bundle seems
+	// to lack, so it is held first: a part judged missing beside it never
+	// answers (unknown, not absent).
+	if unread {
+		hold(RuleRequestShape, http.StatusBadRequest, errPASEntryUnreadable)
+	}
+	if !haveSR {
+		hold(RuleRequestShape, http.StatusBadRequest, "PAS bundle missing order (ServiceRequest or DeviceRequest)")
+	}
+	// No Coverage at all, where it does not address the request (a payer's
+	// inbound: the request is already routed), and a Coverage without a
+	// beneficiary, are the request's own shape.
+	if !haveCov && s.held == nil {
+		hold(RuleRequestShape, http.StatusBadRequest, errPASNoCoverage)
+	}
+	if haveCov && covBene == "" && s.held == nil {
+		hold(RuleRequestShape, http.StatusBadRequest, "PAS bundle missing Coverage.beneficiary")
 	}
 	// Each other subject is read by the same structure as Claim.patient
 	// (pasPatientRefMember): a URN or "#<id>" naming the member's Patient is the
@@ -188,29 +271,29 @@ func readConformantPASSubjects(bundleJSON []byte, coverageAddresses bool, refuse
 	}
 	// An id that names one Patient by structure but is not a FHIR id binds as
 	// written: whether to refuse it is the participant's conformance choice.
-	if !conforms && refuses(RuleRequestShape) {
-		return conformantPASSubjects{}, http.StatusBadRequest, msgPASPatientIDNotFHIRID
+	if !conforms && s.held == nil {
+		hold(RuleRequestShape, http.StatusBadRequest, msgPASPatientIDNotFHIRID)
 	}
-	if ((haveSR && subjectOf(s.srJSON, srSubject) != member) ||
-		(covBene != "" && subjectOf(covJSON, covBene) != member)) && refuses(RulePatientMixed) {
-		return conformantPASSubjects{}, http.StatusForbidden, "inconsistent patient in PAS bundle"
+	if s.held == nil && ((haveSR && subjectOf(s.srJSON, srSubject) != member) ||
+		(covBene != "" && subjectOf(covJSON, covBene) != member)) {
+		hold(RulePatientMixed, http.StatusForbidden, "inconsistent patient in PAS bundle")
 	}
 	// A QR with no subject could carry answers adjudicated for a different
 	// patient, so when a QR is present its subject is REQUIRED. Identical to the
 	// published SDK Responder's fence (sdk bindConformantClaimSubject), which
 	// enforced this first — this twin had been left behind (twin-fence corpus:
 	// upd-qr-missing-subject).
-	if s.qrJSON != nil && qrSubject == "" && refuses(RulePatientMixed) {
-		return conformantPASSubjects{}, http.StatusForbidden, "PAS bundle QuestionnaireResponse missing subject"
+	if s.held == nil && s.qrJSON != nil && qrSubject == "" {
+		hold(RulePatientMixed, http.StatusForbidden, "PAS bundle QuestionnaireResponse missing subject")
 	}
-	if qrSubject != "" && subjectOf(s.qrJSON, qrSubject) != member && refuses(RulePatientMixed) {
-		return conformantPASSubjects{}, http.StatusForbidden, "inconsistent patient in PAS bundle"
+	if s.held == nil && qrSubject != "" && subjectOf(s.qrJSON, qrSubject) != member {
+		hold(RulePatientMixed, http.StatusForbidden, "inconsistent patient in PAS bundle")
 	}
-	if s.hasDR && subjectOf(drJSON, drSubject) != member && refuses(RulePatientMixed) {
-		return conformantPASSubjects{}, http.StatusForbidden, "inconsistent patient in PAS bundle"
+	if s.held == nil && s.hasDR && subjectOf(drJSON, drSubject) != member {
+		hold(RulePatientMixed, http.StatusForbidden, "inconsistent patient in PAS bundle")
 	}
-	if pasCarriesAnotherPatient(bundleJSON, member) && refuses(RulePatientMixed) {
-		return conformantPASSubjects{}, http.StatusForbidden, "inconsistent patient in PAS bundle"
+	if s.held == nil && pasCarriesAnotherPatient(bundleJSON, member) {
+		hold(RulePatientMixed, http.StatusForbidden, "inconsistent patient in PAS bundle")
 	}
 	s.member = member
 	return s, 0, ""
@@ -593,7 +676,12 @@ func pasPatientRefMember(doc, holder map[string]any, ref string) (member string,
 	if id, conforms, ok := readPatientReference(ref); ok {
 		return id, conforms, nil
 	}
-	p, contained := claimPatientTarget(doc, holder, ref)
+	p, contained, ambiguous := claimPatientTarget(doc, holder, ref)
+	if ambiguous {
+		// A URN a possible twin may answer names no single Patient: the
+		// patient cannot be identified (authority), never bound by default.
+		return "", false, errPASPatientReferenceAmbiguous
+	}
 	if p == nil {
 		return "", false, nil
 	}
@@ -622,36 +710,47 @@ func pasClaimSubject(bundleJSON []byte, ref string) (member string, conforms boo
 	return pasPatientRefMember(doc, firstClaim(doc), ref)
 }
 
-// ingressPASNativeSubjectPCI resolves the bound member of a conformant PAS bundle to a pci
-// (origination side). Mirrors ingressCRDSubjectPCI. The subject (Claim.patient resolving to
-// a pci, the unknown-member setting inside resolveSubjectPCI) and a bundle that cannot be read or routed
-// refuse at every level; the bundle's own shape and consistency (readConformantPASSubjects)
-// are not checked at none, recorded at observe and refused at strict.
-func (g *Gateway) ingressPASNativeSubjectPCIContext(ctx context.Context, bundleJSON []byte) (string, int, string) {
+// ingressPASNativeSubject resolves the bound member of a conformant PAS
+// bundle to a pci (origination side), with its
+// opt-in refusals held (readConformantPASSubjects), not answered: the
+// ingress answers the held refusal once its routing has judged the request,
+// so a network rule decides first. Every refusal it answers is one at every
+// level, recorded on its primitive.
+func (g *Gateway) ingressPASNativeSubject(ctx context.Context, bundleJSON []byte) (string, *heldRefusal, int, string) {
 	// The request is routed by its Coverage's payor: no Coverage refuses at
 	// every level.
 	s, status, msg := readConformantPASSubjects(bundleJSON, true, func(rule string) bool {
 		return g.guard(ctx, KindContent, rule, bundleJSON)
 	})
 	if status != 0 {
-		return "", status, msg
+		exchangeOf(ctx).refusingFor(s.refusal, s.reason)
+		return "", nil, status, msg
+	}
+	// A refusal held leaves no rule behind for a later refusal that names
+	// none of its own; it is named again when it is answered
+	// (answerPASHeld).
+	if s.held != nil {
+		exchangeOf(ctx).refusing("")
 	}
 	if s.noMember != nil {
-		status, msg := subjectBindingFailure(ctx, s.noMember)
-		return "", status, msg
+		status, msg := pasBindingFailure(ctx, s.noMember)
+		return "", nil, status, msg
 	}
 	pci, found, readErr := g.resolveSubjectPCIFrom(ctx, s.member, bundleJSON, pasSubjectResource(bundleJSON))
 	if readErr != nil {
 		status, msg := subjectBindingFailure(ctx, readErr)
-		return "", status, msg
+		return "", nil, status, msg
 	}
 	if !found {
 		// Only a participant that requires known members gets here: a check
-		// it opted into, recorded as conformance.
-		exchangeOf(ctx).refusing(RefusalConformance)
-		return "", http.StatusBadRequest, "unknown member"
+		// it opted into, recorded as conformance, and held as the bundle's
+		// own opt-in refusals are.
+		if s.held == nil {
+			s.held = &heldRefusal{http.StatusBadRequest, "unknown member"}
+		}
+		return "", s.held, 0, ""
 	}
-	return pci, 0, ""
+	return pci, s.held, 0, ""
 }
 
 // handlePASNativeInbound serves the conformant PAS leg payer-side: decrypt, subject-bind the
@@ -703,6 +802,7 @@ func (g *Gateway) handlePASNativeInbound(w http.ResponseWriter, r *http.Request,
 	if !g.carriedRequestAccepted(w, r, legPASClaim, env, tok, answerTok, bundleJSON) {
 		return
 	}
+	g.notePASRequester(r.Context(), bundleJSON, env.Metadata.CorrelationID, "pas-claim")
 	capture := &nativeCertificationCapture{}
 	defer func() {
 		if capture.attempted {
@@ -853,6 +953,7 @@ func (g *Gateway) handlePASUpdateNativeInbound(w http.ResponseWriter, r *http.Re
 	if !g.carriedRequestAccepted(w, r, legPASClaimUpdate, env, tok, answerTok, bundleJSON) {
 		return
 	}
+	g.notePASRequester(r.Context(), bundleJSON, env.Metadata.CorrelationID, "pas-claim-update")
 	capture := &nativeCertificationCapture{}
 	defer func() {
 		if capture.attempted {
@@ -983,22 +1084,53 @@ func (g *Gateway) handlePASUpdateNativeInbound(w http.ResponseWriter, r *http.Re
 // level; the bundle's own shape and consistency (readConformantPASSubjects) are not checked at
 // none, recorded at observe and refused at strict. Below strict the bundle is bound to Claim.patient and forwarded as sent.
 func (g *Gateway) conformantPASBindContext(ctx context.Context, bundleJSON []byte) (memberRef, subjectPCI string, status int, msg string) {
+	memberRef, subjectPCI, held, status, msg := g.conformantPASBind(ctx, bundleJSON)
+	if status == 0 && held != nil {
+		status, msg := answerPASHeld(ctx, held)
+		return "", "", status, msg
+	}
+	return memberRef, subjectPCI, status, msg
+}
+
+// conformantPASBind is conformantPASBindContext with the bundle's opt-in
+// refusal held, for a leg with network rules of its own to judge first (the
+// update's, conformantPASUpdateBindContext).
+func (g *Gateway) conformantPASBind(ctx context.Context, bundleJSON []byte) (memberRef, subjectPCI string, held *heldRefusal, status int, msg string) {
 	// The request is already routed here, so no Coverage is its own shape.
 	s, status, msg := readConformantPASSubjects(bundleJSON, false, func(rule string) bool {
 		return g.guard(ctx, KindContent, rule, bundleJSON)
 	})
 	if status != 0 {
-		return "", "", status, msg
+		exchangeOf(ctx).refusing(s.refusal)
+		return "", "", nil, status, msg
+	}
+	// A refusal held leaves no rule behind for a later refusal that names
+	// none of its own; it is named again when it is answered
+	// (answerPASHeld).
+	if s.held != nil {
+		exchangeOf(ctx).refusing("")
 	}
 	if s.noMember != nil {
-		status, msg := subjectBindingFailure(ctx, s.noMember)
-		return "", "", status, msg
+		status, msg := pasBindingFailure(ctx, s.noMember)
+		return "", "", nil, status, msg
 	}
-	subjectPCI, status, msg = g.bindInboundSubjectFrom(ctx, s.member, bundleJSON, pasSubjectResource(bundleJSON))
+	subjectPCI, _, status, msg, _, optIn := g.bindSubjectOptIn(ctx, s.member, bundleJSON, pasSubjectResource(bundleJSON), http.StatusBadRequest, true)
+	if optIn {
+		// A member not held where known members are required: the
+		// participant's own check, held as the bundle's are (the first held,
+		// as they were read, answers), behind the leg's network rules.
+		exchangeOf(ctx).refusing("")
+		if s.held == nil {
+			s.held = &heldRefusal{status, msg}
+		}
+		return "Patient/" + s.member, "", s.held, 0, ""
+	}
 	if status != 0 {
-		return "", "", status, msg
+		return "", "", nil, status, msg
 	}
-	return "Patient/" + s.member, subjectPCI, 0, ""
+	// The subject's binding, the network rule this leg has, has judged the
+	// request; an opt-in refusal the bundle met is the caller's to answer.
+	return "Patient/" + s.member, subjectPCI, s.held, 0, ""
 }
 
 // conformantUpdateFacts is the CONFORMANT analog of shnsdk.ClaimBundle's FR-32 exposure
@@ -1006,6 +1138,23 @@ func (g *Gateway) conformantPASBindContext(ctx context.Context, bundleJSON []byt
 // (it returns only {member, qrJSON, srJSON, hasDR}). These are exactly the fields the inbound
 // update gate enforces against (the FR-32 arms mirror workstream_pa_dtr_inbound.go:393-424).
 type conformantUpdateFacts struct {
+	// refusal names the network primitive a refusal the read made at every
+	// level (status != 0) is recorded on.
+	refusal string
+	// reason is the registered reason of a refusal on a network rule
+	// (refusal), as the provider's ingress records it.
+	reason refusalReason
+	// unreadBeforeOperative is an entry that cannot be read before the
+	// operative update Claim (the first Claim carrying related[]) is read, or
+	// in a bundle that has none; claimMayBeUnread is such an entry, after the
+	// first Claim, that could itself be a Claim (couldBeClaim), so whether
+	// the bundle is an amendment, and which prior authorization it binds,
+	// cannot be read.
+	unreadBeforeOperative, claimMayBeUnread bool
+	// held is an opt-in refusal the bundle met (a value of the wrong type, an
+	// entry after the operative Claim that cannot be read), answered by the
+	// caller once its network rules have judged the request.
+	held                    *heldRefusal
 	provenanceJSON          []byte   // the Provenance resource bytes, or nil (FR-32: REQUIRED on the update leg)
 	provenanceAgents        []string // Provenance.agent[].who reference or qualified business identifier
 	provenanceTargets       []string // Provenance.target[].reference
@@ -1017,6 +1166,11 @@ type conformantUpdateFacts struct {
 	qrID                    string   // QuestionnaireResponse.id (the QR-variant supplemental data)
 	qrVersion               string   // QuestionnaireResponse.meta.versionId, or "" (metaVersionIDOf)
 	qrFullURL               string   // the QuestionnaireResponse entry's fullUrl
+	// supplementalMayBeUnread is an entry the read could not read that
+	// could be the supplemental data (a QuestionnaireResponse or a
+	// DiagnosticReport, couldBe), its fullUrl included: a possible twin of
+	// the one read, so the Provenance's target cannot be matched.
+	supplementalMayBeUnread bool
 	relatedClaim            string   // Claim.related[0].claim.identifier.value (the amendment's distinguishing field, FR-21)
 	claimCorrelation        string   // Claim.identifier[].value where system=="urn:shn:correlation", or "" (Finding A: partner-supplied leg corr)
 	claimIdentifiers        []string // every Claim.identifier[].value of that same Claim
@@ -1028,7 +1182,16 @@ type conformantUpdateFacts struct {
 // readConformantPASUpdateFacts. It stays as the name the SDK's twin parser and
 // the scenario driver cite, and as the whole-strictness read the tests pin.
 func parseConformantPASUpdateFacts(bundleJSON []byte) (conformantUpdateFacts, int, string) {
-	return readConformantPASUpdateFacts(bundleJSON, func(string) bool { return true })
+	f, status, msg := readConformantPASUpdateFacts(bundleJSON, func(string) bool { return true })
+	switch {
+	case status != 0:
+		return f, status, msg
+	case f.unreadBeforeOperative:
+		return conformantUpdateFacts{}, http.StatusBadRequest, "parse update bundle entry failed"
+	case f.held != nil:
+		return conformantUpdateFacts{}, f.held.status, f.held.msg
+	}
+	return f, 0, ""
 }
 
 // readConformantPASUpdateFacts does ONE pass over a conformant amended-re-POST Bundle, extracting the
@@ -1050,21 +1213,41 @@ func parseConformantPASUpdateFacts(bundleJSON []byte) (conformantUpdateFacts, in
 // correlation onto the AMEND's envelope in handlePASIngress, which the Hub's replay guard rejected
 // as a duplicate — the partner saw 502 {"error":"hub routing failed"} on every amendment.
 func readConformantPASUpdateFacts(bundleJSON []byte, refuses func(rule string) bool) (conformantUpdateFacts, int, string) {
+	network := func(rule string, reason refusalReason) (conformantUpdateFacts, int, string) {
+		return conformantUpdateFacts{refusal: rule, reason: reason}, http.StatusBadRequest, string(reason)
+	}
 	var probe struct {
-		ResourceType string `json:"resourceType"`
-		Entry        []struct {
-			FullURL  string          `json:"fullUrl"`
-			Resource json.RawMessage `json:"resource"`
-		} `json:"entry"`
+		ResourceType string          `json:"resourceType"`
+		Entry        json.RawMessage `json:"entry"`
 	}
 	if err := decodeMessage(bundleJSON, &probe); err != nil {
-		return conformantUpdateFacts{}, http.StatusBadRequest, "parse claim update bundle failed"
+		if errors.Is(err, relay.ErrDuplicateKey) {
+			return network(RefusalIntegrity, reasonPASUpdateBundleUnreadable)
+		}
+		return network(RefusalAuthority, reasonPASUpdateBundleUnreadable)
 	}
 	if probe.ResourceType != "Bundle" {
-		return conformantUpdateFacts{}, http.StatusBadRequest, "PAS update request is not a Bundle"
+		return network(RefusalAuthority, reasonPASUpdateNotABundle)
+	}
+	var entries []json.RawMessage
+	if len(probe.Entry) > 0 && string(probe.Entry) != "null" && json.Unmarshal(probe.Entry, &entries) != nil {
+		return network(RefusalAuthority, reasonPASUpdateBundleUnreadable)
 	}
 	var f conformantUpdateFacts
-	shape := func() bool { return refuses(RuleRequestShape) }
+	// A value of the wrong type is the bundle's own shape: shape says whether
+	// it refuses, and the first that does is held. asked records that it was
+	// consulted, so a read that fails for another reason is told apart.
+	asked := false
+	shape := func() bool {
+		asked = true
+		return refuses(RuleRequestShape)
+	}
+	hold := func(status int, msg string) {
+		if f.held == nil {
+			f.held = &heldRefusal{status, msg}
+		}
+	}
+	unreadAfterOperative := false
 	// Claim-entry selection state (see the doc comment): the first Claim entry's own correlation,
 	// and the operative update Claim's — the first Claim entry carrying related[]. Resolved after
 	// the pass so a LATER Claim entry (the sdk's prior-Claim entry) can never overwrite either.
@@ -1076,13 +1259,46 @@ func readConformantPASUpdateFacts(bundleJSON []byte, refuses func(rule string) b
 		operativeClaimIDs  []string
 		sawOperativeClaim  bool
 	)
-	for _, e := range probe.Entry {
-		var rt struct {
-			ResourceType string `json:"resourceType"`
+	// An entry that cannot be read is passed over: before the operative
+	// update Claim is read it is noted (unreadBeforeOperative), and the caller
+	// judges it on authority; after it, it is the bundle's own shape.
+	unreadEntry := func(raw json.RawMessage) {
+		// An unread entry that could be the supplemental data is a possible
+		// twin of it: the Provenance's target cannot be matched against it.
+		f.supplementalMayBeUnread = f.supplementalMayBeUnread || couldBe(raw, "QuestionnaireResponse") || couldBe(raw, "DiagnosticReport")
+		if !sawOperativeClaim {
+			f.unreadBeforeOperative = true
+			// An entry that could be a Claim may be the operative one. Before
+			// the first Claim, an entry this read cannot read is one the
+			// subject read cannot read either (this read reads every entry it
+			// reads, but a QuestionnaireResponse's or DiagnosticReport's whose
+			// fullUrl is not text, which cannot be a Claim), and the subject
+			// read refuses it on authority itself.
+			f.claimMayBeUnread = f.claimMayBeUnread || (sawClaim && couldBeClaim(raw))
+			return
 		}
-		if err := decodeMessage(e.Resource, &rt); err != nil {
-			return conformantUpdateFacts{}, http.StatusBadRequest, "parse update bundle entry failed"
+		unreadAfterOperative = true
+	}
+	for _, raw := range entries {
+		// The entry as the subject read reads it (readPASEntry): one it
+		// cannot read is unread here too, and one it reads, this read reads
+		// too. Its fullUrl is read by its exact name, as the subject read
+		// leaves it unread. A fullUrl that is not text decides nothing about
+		// the leg, so it is read as absent, except where the update's own
+		// checks match references against it (the QuestionnaireResponse and
+		// the DiagnosticReport): there it is unknown, and the entry unread.
+		e, rt, ok := readPASEntry(raw)
+		var members map[string]json.RawMessage
+		if !ok || decodeMessage(raw, &members) != nil {
+			unreadEntry(raw)
+			continue
 		}
+		if !textOrAbsent(members["fullUrl"]) && (rt.ResourceType == "QuestionnaireResponse" || rt.ResourceType == "DiagnosticReport") {
+			unreadEntry(raw)
+			continue
+		}
+		fullURL := jsonText(members["fullUrl"])
+		asked = false
 		switch rt.ResourceType {
 		case "Claim":
 			var c struct {
@@ -1108,7 +1324,19 @@ func readConformantPASUpdateFacts(bundleJSON []byte, refuses func(rule string) b
 				} `json:"related"`
 			}
 			if err := decodeContent(e.Resource, &c, &core, shape); err != nil {
-				return conformantUpdateFacts{}, http.StatusBadRequest, "parse update Claim entry failed"
+				if !asked {
+					// After the operative update Claim, a Claim that cannot be
+					// read is the bundle's own shape, as any entry there is.
+					if sawOperativeClaim {
+						unreadEntry(raw)
+						continue
+					}
+					// Before it, the Claim's related[], the prior
+					// authorization an amendment binds, cannot be read:
+					// authority.
+					return network(RefusalAuthority, reasonPASUpdateClaimUnreadable)
+				}
+				hold(http.StatusBadRequest, "parse update Claim entry failed")
 			}
 			// Finding A: surface the Claim's own urn:shn:correlation so handlePASIngress can key
 			// the pend on the partner-supplied identifier, enabling the submit→amend corr handoff.
@@ -1136,22 +1364,30 @@ func readConformantPASUpdateFacts(bundleJSON []byte, refuses func(rule string) b
 				Id string `json:"id"`
 			}
 			if err := decodeContent(e.Resource, &qr, &struct{}{}, shape); err != nil {
-				return conformantUpdateFacts{}, http.StatusBadRequest, "parse update QR entry failed"
+				if !asked {
+					unreadEntry(raw)
+				} else {
+					hold(http.StatusBadRequest, "parse update QR entry failed")
+				}
 			}
 			f.qrID = qr.Id
 			f.qrVersion = metaVersionIDOf(e.Resource)
-			f.qrFullURL = e.FullURL
+			f.qrFullURL = fullURL
 		case "DiagnosticReport":
 			var dr struct {
 				Id string `json:"id"`
 			}
 			if err := decodeContent(e.Resource, &dr, &struct{}{}, shape); err != nil {
-				return conformantUpdateFacts{}, http.StatusBadRequest, "parse update DiagnosticReport entry failed"
+				if !asked {
+					unreadEntry(raw)
+				} else {
+					hold(http.StatusBadRequest, "parse update DiagnosticReport entry failed")
+				}
 			}
 			f.hasDR = true
 			f.diagnosticReportID = dr.Id
 			f.diagnosticReportVersion = metaVersionIDOf(e.Resource)
-			f.diagnosticReportFullURL = e.FullURL
+			f.diagnosticReportFullURL = fullURL
 		case "Provenance":
 			f.provenanceJSON = e.Resource
 			var prov struct {
@@ -1170,7 +1406,11 @@ func readConformantPASUpdateFacts(bundleJSON []byte, refuses func(rule string) b
 				Policy []string `json:"policy"`
 			}
 			if err := decodeContent(e.Resource, &prov, &struct{}{}, shape); err != nil {
-				return conformantUpdateFacts{}, http.StatusBadRequest, "parse update Provenance entry failed"
+				if !asked {
+					unreadEntry(raw)
+				} else {
+					hold(http.StatusBadRequest, "parse update Provenance entry failed")
+				}
 			}
 			for _, tgt := range prov.Target {
 				if tgt.Reference != "" {
@@ -1199,7 +1439,107 @@ func readConformantPASUpdateFacts(bundleJSON []byte, refuses func(rule string) b
 	} else {
 		f.claimCorrelation, f.claimIdentifiers = firstClaimCorr, firstClaimIDs
 	}
+	// What is left unread after the operative Claim is the bundle's own
+	// shape: carried below structural.
+	if unreadAfterOperative && f.held == nil && refuses(RuleRequestShape) {
+		hold(http.StatusBadRequest, "parse update bundle entry failed")
+	}
 	return f, 0, ""
+}
+
+// answerPASHeld answers a PAS request's held opt-in refusal, once the network
+// rules have judged the request, recorded by the rule of the check that held
+// it (conformance).
+func answerPASHeld(ctx context.Context, h *heldRefusal) (int, string) {
+	exchangeOf(ctx).refusing(RefusalConformance)
+	return h.status, h.msg
+}
+
+// errPASPatientReferenceAmbiguous is a URN Claim.patient a possible twin may
+// answer: an entry whose fullUrl is neither a string nor null may carry that
+// fullUrl too, so it names no single Patient (claimPatientTarget).
+var errPASPatientReferenceAmbiguous = errors.New(errPASPatientReferenceAmbiguousText)
+
+const errPASPatientReferenceAmbiguousText = "cannot identify the patient: Claim.patient names a fullUrl that an entry whose fullUrl cannot be read may carry too"
+
+// pasBindingFailure answers a PAS submission's or update's failed bind
+// (subjectBindingFailure), a Claim.patient a possible twin may answer
+// included: the patient cannot be identified, refused on authority at every
+// level. The inquiry never meets that error: its read of the Bundle reads
+// every entry's fullUrl as text and refuses the request when one is not, so
+// no possible twin reaches its bind.
+func pasBindingFailure(ctx context.Context, err error) (int, string) {
+	if errors.Is(err, errPASPatientReferenceAmbiguous) {
+		exchangeOf(ctx).refusingFor(RefusalAuthority, reasonPASPatientReferenceAmbiguous)
+		return http.StatusBadRequest, errPASPatientReferenceAmbiguousText
+	}
+	return subjectBindingFailure(ctx, err)
+}
+
+// pasEntryHead is what the subject read reads of a PAS entry's resource. The
+// patient-bearing members are read by their exact names: a member that
+// matches one only when case is ignored is refused, because the recipient
+// would not read it.
+type pasEntryHead struct {
+	ResourceType string          `json:"resourceType"`
+	Patient      json.RawMessage `json:"patient"`
+	Subject      json.RawMessage `json:"subject"`
+	Beneficiary  json.RawMessage `json:"beneficiary"`
+}
+
+// pasEntry is a PAS Bundle entry as the subject read reads it.
+type pasEntry struct {
+	Resource json.RawMessage `json:"resource"`
+}
+
+// readPASEntry reads one PAS Bundle entry as the subject read does; ok is
+// false for one it cannot read. Every PAS reader passes over at least the
+// entries this cannot read, so an entry is unread to all of them alike.
+func readPASEntry(raw json.RawMessage) (e pasEntry, head pasEntryHead, ok bool) {
+	if decodeMessage(raw, &e) != nil || decodeMessage(e.Resource, &head) != nil {
+		return pasEntry{}, pasEntryHead{}, false
+	}
+	return e, head, true
+}
+
+// pasEntryUnread reports whether the subject read cannot read the entry raw
+// (readPASEntry): unread to every PAS reader, routing included.
+func pasEntryUnread(raw json.RawMessage) bool {
+	_, _, ok := readPASEntry(raw)
+	return !ok
+}
+
+// couldBeClaim reports whether an entry that cannot be read could itself be
+// a Claim (couldBe): it could be the amendment's operative Claim.
+func couldBeClaim(raw json.RawMessage) bool { return couldBe(raw, "Claim") }
+
+// couldBeCoverage reports whether an entry that cannot be read could itself
+// be a Coverage (couldBe): it could be the Coverage the request is routed by.
+func couldBeCoverage(raw json.RawMessage) bool { return couldBe(raw, "Coverage") }
+
+// couldBe reports whether an entry that cannot be read could be a resource
+// of type typ: one whose resource is an object whose resourceType is typ,
+// missing (or null), or not a string. An entry that is not an object (or is
+// null), one whose resource is not an object (or that carries none), and
+// one whose resourceType reads as another type cannot be.
+func couldBe(raw json.RawMessage, typ string) bool {
+	var e map[string]json.RawMessage
+	if json.Unmarshal(raw, &e) != nil || e == nil {
+		return false
+	}
+	var res map[string]json.RawMessage
+	if json.Unmarshal(e["resource"], &res) != nil || res == nil {
+		return false
+	}
+	t, ok := res["resourceType"]
+	if !ok || string(t) == "null" {
+		return true
+	}
+	var got string
+	if json.Unmarshal(t, &got) != nil {
+		return true
+	}
+	return got == typ
 }
 
 // conformantPASUpdateBind is the payer-side authority + FR-32 check for the CONFORMANT update leg
@@ -1219,7 +1559,7 @@ func readConformantPASUpdateFacts(bundleJSON []byte, refuses func(rule string) b
 // (RuleRequestShape, readConformantPASUpdateFacts), handled the same way. An update whose related[]
 // or entry types cannot be read refuses at every level, as a bundle that cannot be read does.
 func (g *Gateway) conformantPASUpdateBindContext(ctx context.Context, bundleJSON []byte) (memberRef, subjectPCI string, status int, msg string) {
-	memberRef, subjectPCI, status, msg = g.conformantPASBindContext(ctx, bundleJSON)
+	memberRef, subjectPCI, held, status, msg := g.conformantPASBind(ctx, bundleJSON)
 	if status != 0 {
 		return "", "", status, msg
 	}
@@ -1227,6 +1567,23 @@ func (g *Gateway) conformantPASUpdateBindContext(ctx context.Context, bundleJSON
 		return g.guard(ctx, KindContent, rule, bundleJSON)
 	})
 	if status != 0 {
+		exchangeOf(ctx).refusing(f.refusal)
+		return "", "", status, msg
+	}
+	// An entry that cannot be read before the operative update Claim is read
+	// leaves the prior authorization the amendment binds unread: authority,
+	// at every level.
+	if f.unreadBeforeOperative {
+		exchangeOf(ctx).refusing(RefusalAuthority)
+		return "", "", http.StatusBadRequest, "parse update bundle entry failed"
+	}
+	// The network rules have judged the update: its opt-in refusals now, the
+	// bundle's own first, as they were read.
+	if held == nil {
+		held = f.held
+	}
+	if held != nil {
+		status, msg := answerPASHeld(ctx, held)
 		return "", "", status, msg
 	}
 	if why := updateProvenanceDefect(f); why != "" && g.guard(ctx, KindContent, RuleUpdateProvenance, bundleJSON) {
@@ -1246,6 +1603,13 @@ func updateProvenanceDefect(f conformantUpdateFacts) string {
 	}
 	if len(f.provenanceAgents) == 0 {
 		return "ClaimUpdate Provenance missing agent"
+	}
+	// The supplemental data, or a twin of it, may be in an entry the read
+	// could not read (its fullUrl one that is not text, among others): its
+	// target is unknown, never absent, so nothing is concluded of it. The
+	// unread entry is the bundle's own shape, judged as such.
+	if f.supplementalMayBeUnread {
+		return ""
 	}
 	wantType, wantID, wantVersion, wantURL := "QuestionnaireResponse", f.qrID, f.qrVersion, f.qrFullURL
 	if f.hasDR {
@@ -1380,8 +1744,11 @@ func metaVersionIDOf(raw []byte) string {
 // contained Patient. nil is a reference that names no Patient: no such
 // resource, more than one, or one of another type. Nothing else is resolved:
 // a relative or http reference to another type names that type, never a
-// Patient, whatever an entry under it holds.
-func claimPatientTarget(doc, claim map[string]any, ref string) (patient map[string]any, contained bool) {
+// Patient, whatever an entry under it holds. ambiguous is a URN the Bundle may
+// answer twice: an entry whose fullUrl is neither a string nor null is a
+// possible twin of any fullUrl, whatever its type, so the URN names no single
+// resource and the patient cannot be read (unknown, not absent).
+func claimPatientTarget(doc, claim map[string]any, ref string) (patient map[string]any, contained, ambiguous bool) {
 	var found []map[string]any
 	switch {
 	case strings.HasPrefix(ref, "#"):
@@ -1389,7 +1756,7 @@ func claimPatientTarget(doc, claim map[string]any, ref string) (patient map[stri
 		// no contained resource, whatever one carries as its id.
 		id := ref[1:]
 		if id == "" || strings.Contains(id, "/") {
-			return nil, false
+			return nil, false, false
 		}
 		list, _ := claim["contained"].([]any)
 		for _, c := range containedObjects(list) {
@@ -1402,6 +1769,11 @@ func claimPatientTarget(doc, claim map[string]any, ref string) (patient map[stri
 		entries, _ := doc["entry"].([]any)
 		for _, e := range entries {
 			em, _ := e.(map[string]any)
+			if u, present := em["fullUrl"]; present && u != nil {
+				if _, isText := u.(string); !isText {
+					return nil, false, true
+				}
+			}
 			if u, _ := em["fullUrl"].(string); u == ref {
 				r, _ := em["resource"].(map[string]any)
 				found = append(found, r)
@@ -1409,9 +1781,9 @@ func claimPatientTarget(doc, claim map[string]any, ref string) (patient map[stri
 		}
 	}
 	if len(found) != 1 || found[0] == nil || found[0]["resourceType"] != "Patient" {
-		return nil, false
+		return nil, false, false
 	}
-	return found[0], contained
+	return found[0], contained, false
 }
 
 // firstClaim is a PAS Bundle's operative Claim, its first Claim entry's

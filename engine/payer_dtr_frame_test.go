@@ -301,7 +301,7 @@ func TestPayerDTR_PackageSubjectBound(t *testing.T) {
 	t.Run("framed next-question", func(t *testing.T) {
 		next := shnsdk.FrameOperationNextQuestion
 		two := dtrParams(resourceParam("questionnaire-response", nextQuestionQR(dtrFrameMember)), resourceParam("questionnaire-response", nextQuestionQR(dtrOtherMember)))
-		d.requireRefused(t, d.send(t, next, two), http.StatusBadRequest, "parse next-question input failed")
+		d.requireRefused(t, d.send(t, next, two), http.StatusBadRequest, errNextQuestionTwoWays)
 		d.requireRefused(t, d.send(t, next, pkg(own)), http.StatusBadRequest, "parse next-question input failed")
 		d.requireRefused(t, d.send(t, next, []byte(`{"resourceType":"QuestionnaireResponse","status":"in-progress","subject":{"reference":"Group/g1"}}`)), http.StatusBadRequest, "carries no patient subject")
 	})

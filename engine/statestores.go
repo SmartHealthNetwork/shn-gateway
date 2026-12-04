@@ -70,7 +70,7 @@ const MaxReplayKeyBytes = 512
 // expiresAt = now + its own window, unchanged from the single-process guards these
 // replace — so neither the mirror nor the oracle carries a window of its own to drift.
 const (
-	ReplayScopeIngressJTI = "ingress-jti" // client_assertion jti, per client_id, ingressJTIWindow
+	ReplayScopeIngressJTI = "ingress-jti" // client_assertion and direct-bearer jti, per client_id, ingressJTIWindow
 	ReplayScopeHubJTI     = "hub-jti"     // X-Hub-Assertion jti, shnsdk.MaxAssertionTTL
 	// ReplayScopeScenarioJTI ("scenario-jti", per caller label, until the
 	// assertion's expiry) is declared beside requireScenarioCaller.

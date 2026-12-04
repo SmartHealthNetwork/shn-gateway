@@ -36,7 +36,26 @@ func pair(sys, val string) subscription.FilterValue {
 func bare(val string) subscription.FilterValue { return subscription.FilterValue{Value: val} }
 
 func org(vals ...subscription.FilterValue) subscription.FilterParam {
-	return subscription.FilterParam{Name: FilterParameter, Values: vals}
+	return named(FilterParameter, vals...)
+}
+
+func named(name string, vals ...subscription.FilterValue) subscription.FilterParam {
+	return subscription.FilterParam{Name: name, Values: vals}
+}
+
+// orgSpellings are the organization filter's two names, one filter at every
+// PAS line: the specification's (spec-58) and the topic's canFilterBy.
+var orgSpellings = []string{"org-identifier", "orgIdentifier"}
+
+// spelled is params with every organization filter renamed name.
+func spelled(name string, params []subscription.FilterParam) []subscription.FilterParam {
+	out := slices.Clone(params)
+	for i := range out {
+		if out[i].Name == FilterParameter {
+			out[i].Name = name
+		}
+	}
+	return out
 }
 
 func want403(t *testing.T, name string, rf *subscription.Refusal) {
@@ -46,17 +65,24 @@ func want403(t *testing.T, name string, rf *subscription.Refusal) {
 	}
 }
 
-// The filter rule: exactly one org-identifier, no modifier, no
-// other parameter, and a system|value pair carried only when it equals an
-// attested pair.
+// The filter rule, under each of the organization filter's names
+// (org-identifier, orgIdentifier): exactly one organization filter, no
+// modifier, and a system|value pair carried only when it equals an attested
+// pair. Another parameter beside it is TestCheckFilter_OtherParameters'.
 func TestCheckFilter_Shape(t *testing.T) {
+	for _, spelling := range orgSpellings {
+		t.Run(spelling, func(t *testing.T) { checkFilterShape(t, spelling) })
+	}
+}
+
+func checkFilterShape(t *testing.T, spelling string) {
 	for name, params := range map[string][]subscription.FilterParam{
 		"an attested NPI as system|value":    {org(pair(npiSystem, npiA))},
 		"both attested NPIs":                 {org(pair(npiSystem, npiA), pair(npiSystem, npiB))},
 		"an attested identifier elsewhere":   {org(pair(otherSys, "L1"))},
 		"an NPI and an identifier elsewhere": {org(pair(npiSystem, npiB), pair(otherSys, "L1"))},
 	} {
-		if rf := (Topic{}).CheckFilter(holder, params); rf != nil {
+		if rf := (Topic{}).CheckFilter(holder, spelled(spelling, params)); rf != nil {
 			t.Errorf("%s: refused %+v", name, rf)
 		}
 	}
@@ -68,14 +94,119 @@ func TestCheckFilter_Shape(t *testing.T) {
 		"one good, one unattested":            {org(pair(npiSystem, npiA), pair(npiSystem, "1003000126"))},
 		"org-identifier twice":                {org(pair(npiSystem, npiA)), org(pair(npiSystem, npiB))},
 		"a modifier":                          {{Name: FilterParameter, Modifier: "not", Values: []subscription.FilterValue{pair(npiSystem, npiA)}}},
-		"the topic's canFilterBy name":        {{Name: "orgIdentifier", Values: []subscription.FilterValue{pair(npiSystem, npiA)}}},
-		"another parameter beside it":         {org(pair(npiSystem, npiA)), {Name: "patient", Values: []subscription.FilterValue{bare("Patient/1")}}},
 		"an org-identifier with no value":     {org()},
+		"another parameter and no org filter": {{Name: "patient", Values: []subscription.FilterValue{bare("Patient/1")}}},
 	} {
-		want403(t, name, (Topic{}).CheckFilter(holder, params))
+		want403(t, name, (Topic{}).CheckFilter(holder, spelled(spelling, params)))
 	}
-	if rf := (Topic{}).CheckFilter(holder, nil); rf == nil || !strings.Contains(rf.Reason, "names no org-identifier") {
-		t.Errorf("no filter: %+v, want the refusal naming the missing org-identifier", rf)
+	if rf := (Topic{}).CheckFilter(holder, nil); rf == nil || !strings.Contains(rf.Reason, "names no org-identifier or orgIdentifier") {
+		t.Errorf("no filter: %+v, want the refusal naming both of the organization filter's names", rf)
+	}
+}
+
+// The organization filter's two names are one filter: both at once is the
+// filter twice, refused 403 authority, each naming an attested NPI or not,
+// in either order. Only the two names, exactly, are the organization filter:
+// another name a payer's system could read as it (2.0.1's narrative's
+// identifier, which waits until the line can be read from the message, a
+// case or hyphen variant, or one listed for a resource type) is refused the
+// same way, naming it.
+func TestCheckFilter_OrgFilterNames(t *testing.T) {
+	for name, params := range map[string][]subscription.FilterParam{
+		"both names":                {named("org-identifier", pair(npiSystem, npiA)), named("orgIdentifier", pair(npiSystem, npiA))},
+		"both names, the other way": {named("orgIdentifier", bare(npiA)), named("org-identifier", bare(npiB))},
+		"orgIdentifier twice":       {named("orgIdentifier", bare(npiA)), named("orgIdentifier", bare(npiB))},
+	} {
+		rf := (Topic{}).CheckFilter(holder, params)
+		want403(t, name, rf)
+		if rf != nil && !strings.Contains(rf.Reason, "more than once") {
+			t.Errorf("%s: %+v, want the refusal naming the organization filter twice", name, rf)
+		}
+	}
+	for _, other := range []string{"identifier", "OrgIdentifier", "orgidentifier", "org_identifier", "org-Identifier", "Org-identifier", "Identifier", "Claim.orgIdentifier", "ClaimResponse.org-identifier", "ClaimResponse.identifier"} {
+		rf := (Topic{}).CheckFilter(holder, []subscription.FilterParam{named(other, bare(npiA))})
+		want403(t, other, rf)
+		if rf != nil && !strings.Contains(rf.Reason, "names "+other+", which a payer's system could read as the organization filter") {
+			t.Errorf("%s: %+v, want the refusal naming the parameter a payer could read as the organization filter", other, rf)
+		}
+	}
+	if rf := (Topic{}).CheckFilter(holder, []subscription.FilterParam{{Name: "orgIdentifier", Modifier: "not", Values: []subscription.FilterValue{bare(npiA)}}}); rf == nil {
+		t.Error("orgIdentifier:not was carried, want 403 authority")
+	}
+}
+
+// Beside exactly one organization filter naming the provider's attested
+// identifiers, every other parameter is carried, whatever its modifier,
+// values or resource type: filters are a conjunction, so it can only narrow,
+// and the payer's own system answers it. A parameter a payer's system could
+// read as the organization filter is not another parameter: beside the
+// organization filter it is the filter twice, refused 403 authority,
+// counting 2.0.1's narrative's identifier, a case, hyphen or underscore
+// variant of a name, and a name listed for a resource type. Every value of
+// the organization filter's list is held to the attested identifiers, and the
+// organization filter is listed for no resource type or the topic's trigger
+// resource, ClaimResponse.
+func TestCheckFilter_OtherParameters(t *testing.T) {
+	for _, spelling := range orgSpellings {
+		t.Run(spelling, func(t *testing.T) { checkFilterOtherParameters(t, spelling) })
+	}
+}
+
+func checkFilterOtherParameters(t *testing.T, spelling string) {
+	other := func(name, modifier string, vals ...subscription.FilterValue) subscription.FilterParam {
+		return subscription.FilterParam{Name: name, Modifier: modifier, Values: vals}
+	}
+	listed := func(rt string, p subscription.FilterParam) subscription.FilterParam {
+		p.ResourceType = rt
+		return p
+	}
+	for name, params := range map[string][]subscription.FilterParam{
+		"a parameter beside it":                    {org(bare(npiA)), other("patient", "", bare("Patient/1"))},
+		"before it":                                {other("patient", "", bare("Patient/1")), org(pair(npiSystem, npiA))},
+		"with a modifier":                          {org(bare(npiA)), other("status", "not", bare("cancelled"))},
+		"with a value list":                        {org(bare(npiA)), other("status", "", bare("active"), bare("draft"))},
+		"with a token":                             {org(bare(npiA)), other("code", "", pair("http://loinc.org", "1234-5"))},
+		"a chained name":                           {org(bare(npiA)), other("patient.identifier", "", bare("MRN1"))},
+		"listed for another resource":              {org(bare(npiA)), listed("Patient", other("birthdate", "", bare("2000-01-01")))},
+		"two other parameters":                     {org(bare(npiA)), other("patient", "", bare("Patient/1")), other("status", "", bare("active"))},
+		"the organization filter on ClaimResponse": {listed("ClaimResponse", org(bare(npiA)))},
+	} {
+		if rf := (Topic{}).CheckFilter(holder, spelled(spelling, params)); rf != nil {
+			t.Errorf("%s: refused %+v", name, rf)
+		}
+	}
+	twice := map[string][]subscription.FilterParam{
+		"identifier beside it":                {org(bare(npiA)), named("identifier", bare(npiA))},
+		"identifier with another NPI":         {org(bare(npiA)), named("identifier", bare("1003000126"))},
+		"a case variant beside it":            {org(bare(npiA)), named("OrgIdentifier", bare("1003000126"))},
+		"an underscore variant beside it":     {org(bare(npiA)), named("org_identifier", bare("1003000126"))},
+		"a resource-qualified name beside it": {org(bare(npiA)), named("Claim.orgIdentifier", bare("1003000126"))},
+		"a modified name beside it":           {org(bare(npiA)), other("org-identifier", "exact", bare("1003000126"))},
+		"one listed for another resource":     {org(bare(npiA)), listed("Patient", org(bare("1003000126")))},
+	}
+	for name, params := range twice {
+		rf := (Topic{}).CheckFilter(holder, spelled(spelling, params))
+		want403(t, name, rf)
+		if rf != nil && !strings.Contains(rf.Reason, "more than once") {
+			t.Errorf("%s: %+v, want the refusal naming the organization filter twice", name, rf)
+		}
+	}
+	for name, params := range map[string][]subscription.FilterParam{
+		"a list with one foreign value": {org(bare(npiA), bare("1003000126")), other("patient", "", bare("Patient/1"))},
+		"a list with one foreign pair":  {org(pair(npiSystem, npiA), pair(npiSystem, "1003000126")), other("patient", "", bare("Patient/1"))},
+	} {
+		rf := (Topic{}).CheckFilter(holder, spelled(spelling, params))
+		want403(t, name, rf)
+		if rf != nil && !strings.Contains(rf.Reason, "1003000126") {
+			t.Errorf("%s: %+v, want the refusal naming the foreign value", name, rf)
+		}
+	}
+	for _, rt := range []string{"Patient", "Bundle", "Claim"} {
+		rf := (Topic{}).CheckFilter(holder, spelled(spelling, []subscription.FilterParam{listed(rt, org(bare(npiA)))}))
+		want403(t, "the organization filter on "+rt, rf)
+		if rf != nil && !strings.Contains(rf.Reason, "listed for "+rt+", a resource the PAS topic does not trigger on") {
+			t.Errorf("%s: %+v, want the refusal naming the resource", rt, rf)
+		}
 	}
 }
 
@@ -84,15 +215,22 @@ func TestCheckFilter_Shape(t *testing.T) {
 // the provider, in whatever system it is attested: an attested NPI, or an
 // identifier the registry comes to attest in another system. Anything else is
 // refused 403, recorded authority, a value attested only for another provider
-// among them.
+// among them, the refusal naming the filter as the Subscription spells it.
+// Under each of the organization filter's names.
 func TestCheckFilter_ValueWithNoSystem(t *testing.T) {
+	for _, spelling := range orgSpellings {
+		t.Run(spelling, func(t *testing.T) { checkFilterValueWithNoSystem(t, spelling) })
+	}
+}
+
+func checkFilterValueWithNoSystem(t *testing.T, spelling string) {
 	for name, params := range map[string][]subscription.FilterParam{
 		"an attested NPI":                          {org(bare(npiA))},
 		"two attested NPIs":                        {org(bare(npiA), bare(npiB))},
 		"an attested identifier in another system": {org(bare("L1"))},
 		"a bare NPI beside an attested pair":       {org(pair(otherSys, "L1"), bare(npiB))},
 	} {
-		if rf := (Topic{}).CheckFilter(holder, params); rf != nil {
+		if rf := (Topic{}).CheckFilter(holder, spelled(spelling, params)); rf != nil {
 			t.Errorf("%s: refused %+v", name, rf)
 		}
 	}
@@ -108,15 +246,18 @@ func TestCheckFilter_ValueWithNoSystem(t *testing.T) {
 		if name == "another provider's NPI" {
 			h = subscription.Holder{ID: "provider-y", ProviderIDs: []subscription.Identifier{{System: npiSystem, Value: npiB}}}
 		}
-		rf := (Topic{}).CheckFilter(h, params)
+		rf := (Topic{}).CheckFilter(h, spelled(spelling, params))
 		want403(t, name, rf)
 		if rf != nil && name != "an attested bare NPI, a crossed pair" && !strings.Contains(rf.Reason, "not an identifier attested for the subscriber") {
 			t.Errorf("%s: %+v, want the refusal naming the unattested value", name, rf)
 		}
+		if rf != nil && name != "an attested bare NPI, a crossed pair" && !strings.Contains(rf.Reason, "the Subscription's "+spelling+" names ") {
+			t.Errorf("%s: %+v, want the refusal naming the filter as %s", name, rf, spelling)
+		}
 	}
 	// A provider the registry attests no identifier for has none a value
 	// with no system can equal.
-	want403(t, "no attested identifiers", (Topic{}).CheckFilter(subscription.Holder{ID: "provider-z"}, []subscription.FilterParam{org(bare(npiA))}))
+	want403(t, "no attested identifiers", (Topic{}).CheckFilter(subscription.Holder{ID: "provider-z"}, spelled(spelling, []subscription.FilterParam{org(bare(npiA))})))
 }
 
 func TestTopic_Constants(t *testing.T) {
@@ -160,13 +301,15 @@ func claimResponse(codes ...string) string {
 	return `{"resourceType":"ClaimResponse","id":"cr1",` + ext + `"patient":{"reference":"Patient/p1"},"outcome":"complete"}`
 }
 
-// N6, a network rule: a content notification is the subscriber's
-// only when every ClaimResponse it carries names, as its
-// applicationReceiverCode, an identifier attested for the subscriber (a bare
-// value equal to an attested value, or a system|value pair equal to an
-// attested pair). A code naming another identifier, a ClaimResponse with no
-// code, and a notification with no ClaimResponse are each refused 403 on
-// authority, the absent code beside the mismatched one.
+// N6, a network rule: a content notification is the subscriber's only when
+// every applicationReceiverCode its ClaimResponses name is an identifier
+// attested for the subscriber (a bare value equal to an attested value, or a
+// system|value pair equal to an attested pair). A code naming another
+// identifier and a receiver code it cannot read are each refused 403 on
+// authority. A ClaimResponse naming no receiver code is carried (N6 revised
+// 2026-11-29): the extension is not in PAS 2.0.1 or 2.1.0, and 0..1 at 2.2.1.
+// A notification with no ClaimResponse names no receiver; the content leg's
+// patient bind refuses it, not this check.
 func TestCheckContent_TheReceiverIsTheSubscriber(t *testing.T) {
 	inBundle := func(resources ...string) string {
 		var entries []string
@@ -185,10 +328,22 @@ func TestCheckContent_TheReceiverIsTheSubscriber(t *testing.T) {
 		"two ClaimResponses, each naming an attested NPI": {inBundle(claimResponse(npiA), claimResponse(npiB)), true},
 		"another provider's NPI":                          {inBundle(claimResponse("1111111111")), false},
 		"an attested value under another system":          {inBundle(claimResponse(otherSys + "|" + npiA)), false},
-		"no applicationReceiverCode":                      {inBundle(claimResponse()), false},
-		"one of two ClaimResponses naming none":           {inBundle(claimResponse(npiA), claimResponse()), false},
-		"one of two ClaimResponses naming another's":      {inBundle(claimResponse(npiA), claimResponse("1111111111")), false},
-		"no ClaimResponse":                                {`{"resourceType":"Bundle","type":"collection","entry":[{"fullUrl":"https://payer.example/fhir/Patient/p1","resource":{"resourceType":"Patient","id":"p1"}}]}`, false},
+		"no applicationReceiverCode":                      {inBundle(claimResponse()), true},
+		"one of two ClaimResponses naming none":           {inBundle(claimResponse(npiA), claimResponse()), true},
+		"a sender code alone, no receiver":                {inBundle(strings.Replace(claimResponse(npiA), `,{"url":"`+ReceiverCode+`","valueString":"`+npiA+`"}`, "", 1)), true},
+		"a bare ClaimResponse naming none":                {claimResponse(), true},
+		"one naming none, another another's":              {inBundle(claimResponse(), claimResponse("1111111111")), false},
+		"an empty receiver code":                          {inBundle(claimResponse("")), false},
+		// An extension member present in a form the check cannot read
+		// fails closed: a lenient reader may still take a receiver from it.
+		"a null extension member, none named":           {inBundle(`{"resourceType":"ClaimResponse","id":"cr1","extension":null,"outcome":"complete"}`), true},
+		"the extension a lone object, not an array":     {inBundle(strings.Replace(strings.Replace(claimResponse(npiA), `"extension":[{"url"`, `"extension":{"url"`, 1), `]}],`, `]},`, 1)), false},
+		"the receiver's sub-extension a lone object":    {inBundle(`{"resourceType":"ClaimResponse","id":"cr1","extension":[{"url":"` + TransmissionIdentifiersURL + `","extension":{"url":"` + ReceiverCode + `","valueString":"` + npiA + `"}}],"outcome":"complete"}`), false},
+		"an extension element that is not an object":    {inBundle(`{"resourceType":"ClaimResponse","id":"cr1","extension":["x"],"outcome":"complete"}`), false},
+		"an extension member that is a string":          {inBundle(`{"resourceType":"ClaimResponse","id":"cr1","extension":"x","outcome":"complete"}`), false},
+		"a sub-extension element that is not an object": {inBundle(`{"resourceType":"ClaimResponse","id":"cr1","extension":[{"url":"` + TransmissionIdentifiersURL + `","extension":[1]}],"outcome":"complete"}`), false},
+		"one of two ClaimResponses naming another's":    {inBundle(claimResponse(npiA), claimResponse("1111111111")), false},
+		"no ClaimResponse, so no receiver to check":     {`{"resourceType":"Bundle","type":"collection","entry":[{"fullUrl":"https://payer.example/fhir/Patient/p1","resource":{"resourceType":"Patient","id":"p1"}}]}`, true},
 		// Every ClaimResponse wherever it sits, its names in any case.
 		"another's, contained in an attested one":                {strings.Replace(claimResponse(npiA), `"outcome":"complete"`, `"outcome":"complete","contained":[`+claimResponse("1111111111")+`]`, 1), false},
 		"another's, in a nested Bundle":                          {inBundle(claimResponse(npiA), inBundle(claimResponse("1111111111"))), false},

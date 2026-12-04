@@ -96,7 +96,7 @@ func classifyFHIRExcusing(res shnsdk.Result, body []byte, line, profile string, 
 			errs[i].excused, couldNotRun = true, true
 			continue
 		}
-		errs[i].excused = errs[i].Severity == "error" && deeperMessageID(errs[i].MessageID)
+		errs[i].excused = errs[i].Severity == "error" && deeperIssue(errs[i].Issue)
 	}
 	unresolved := excuseUnresolvedDeclaredProfiles(errs, body, profile, excuse)
 	if !allExcused(errs, body, line, profile) {

@@ -763,9 +763,9 @@ func TestAssembleSoRSearchsetFullURL(t *testing.T) {
 	}
 }
 
-// Only what routing resolved is included (shnsdk.ParseCoveragePayer: payor[0],
-// its inline identifier first): a second payor never is, nor an Organization
-// a Coverage routed by its own identifier also references.
+// Every payor routing resolved has its Organization included
+// (shnsdk.CoveragePayerCandidates), one with an identifier of its own too; a
+// self-pay payor and a contained payor add no entry.
 func TestFHIRServerCarriedEntriesFollowRouting(t *testing.T) {
 	org := func(id, value string) string {
 		return `{"resource":{"resourceType":"Organization","id":"` + id + `","identifier":[{"system":"urn:oid:2.16.840.1.113883.6.300","value":"` + value + `"}]}}`

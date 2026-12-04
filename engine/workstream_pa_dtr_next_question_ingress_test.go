@@ -154,6 +154,19 @@ func TestDTRNextQuestionIngress_RefusesWhatFailsAndForwardsWhatPasses(t *testing
 		// Every check passed: forwarded, on each family and form.
 		"a Parameters round": {payer("2.2/" + nqTag + "/Questionnaire/$next-question"), nqParams(good), true, nil,
 			http.StatusOK, forwardedRound, ""},
+		// Under each registered input name, whatever the path's line: a
+		// mixed-line pair is carried as sent.
+		"a round under DTR 2.1.0's profile name": {payer("2.2/" + nqTag + "/Questionnaire/$next-question"), nqParamsUnder(string(good), "in"), true, nil,
+			http.StatusOK, forwardedRound, ""},
+		"a round under DTR 2.1.0's operation name": {payer("2.1/" + nqTag + "/Questionnaire/$next-question"), nqParamsUnder(string(good), "questionnaire-response-in"), true, nil,
+			http.StatusOK, forwardedRound, ""},
+		"a round under an answer's name": {payer("2.2/" + nqTag + "/Questionnaire/$next-question"), nqParamsUnder(string(good), "return"), true, nil,
+			http.StatusBadRequest, errNextQuestionNotInput, RefusalAuthority},
+		// Read two ways: message integrity, at every level.
+		"a round under two names": {payer("2.2/" + nqTag + "/Questionnaire/$next-question"), nqParamsUnder(string(good), "in", "questionnaire-response"), true, nil,
+			http.StatusBadRequest, errNextQuestionTwoWays, RefusalIntegrity},
+		"a round under one name twice": {payer("2.2/" + nqTag + "/Questionnaire/$next-question"), nqParamsUnder(string(good), "questionnaire-response", "questionnaire-response"), true, nil,
+			http.StatusBadRequest, errNextQuestionTwoWays, RefusalIntegrity},
 		"the payer's id percent-encoded": {"/dtr/payer/%70ayer/2.2/" + nqTag + "/Questionnaire/$next-question", good, true, nil,
 			http.StatusOK, forwardedRound, ""},
 		"an empty remainder": {payer("2.2/" + nqTag + "/Questionnaire/$next-question"), good, true, nil,

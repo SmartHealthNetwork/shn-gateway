@@ -149,10 +149,10 @@ func levelPASBundleWithEntry(entry string) string {
 }
 
 // An amendment (a Claim carrying related[]) whose Provenance holds a value of
-// the wrong type. Below strict the value is read past and the amendment
-// routes the update leg; at strict the facts cannot be read and it routes
-// pas-claim, as it always has. The payer's gateway judges the update, so the
-// provider ingress records nothing for it.
+// the wrong type routes the update leg at every level: the leg is read from
+// the Claim's related[], which reads, and the value is the update's own shape,
+// which the payer's gateway judges, so the provider ingress records nothing
+// for it.
 func TestLevelPASIngress_AmendmentWithWrongTypedContentPicksTheUpdateLeg(t *testing.T) {
 	t.Parallel()
 	body := levelPASBundleWithEntry(`{"resource":{"resourceType":"Provenance","target":[{"reference":"QuestionnaireResponse/qr1"}],"agent":[{"who":{"reference":"Practitioner/p1"}}],"policy":"x"}}`)
@@ -166,9 +166,6 @@ func TestLevelPASIngress_AmendmentWithWrongTypedContentPicksTheUpdateLeg(t *test
 			}
 			legs := exs[len(exs)-1].Legs
 			want := "pas-claim-update"
-			if refusesAt(level, RuleRequestShape) {
-				want = "pas-claim"
-			}
 			if got := legs[len(legs)-1].Type; got != want {
 				t.Fatalf("at %s the amendment routes %s, got %s", level, want, got)
 			}
@@ -393,34 +390,158 @@ func TestLevelPASIngress_ReadableAnswerRecordsItsDecision(t *testing.T) {
 // same status and body.
 func TestLevelPASIngress_NetworkRulesRefuseAtEveryLevel(t *testing.T) {
 	t.Parallel()
+	levelPASIngressNetworkRulesRefuse(t, "2.0")
+}
+
+// TestLevelPASIngress_NetworkRulesRefuseAtEveryLevel at PAS 2.1.
+func TestLevelPASIngress_NetworkRulesRefuseAtEveryLevel_AtLine21(t *testing.T) {
+	t.Parallel()
+	levelPASIngressNetworkRulesRefuse(t, "2.1")
+}
+
+// TestLevelPASIngress_NetworkRulesRefuseAtEveryLevel at PAS 2.2.
+func TestLevelPASIngress_NetworkRulesRefuseAtEveryLevel_AtLine22(t *testing.T) {
+	t.Parallel()
+	levelPASIngressNetworkRulesRefuse(t, "2.2")
+}
+
+// pasIngressMutation is a submission with one change, as JSON: the change
+// edits the decoded Bundle.
+func pasIngressMutation(t *testing.T, base string, edit func(b map[string]any)) string {
+	t.Helper()
+	var b map[string]any
+	if err := json.Unmarshal([]byte(base), &b); err != nil {
+		t.Fatal(err)
+	}
+	edit(b)
+	return string(mustJSON(t, b))
+}
+
+// pasIngressReplace is base with old replaced by new (every occurrence when
+// all), failing when nothing changes.
+func pasIngressReplace(t *testing.T, base, old, new string, all bool) string {
+	t.Helper()
+	n := 1
+	if all {
+		n = -1
+	}
+	out := strings.Replace(base, old, new, n)
+	if out == base {
+		t.Fatalf("fixture: %q not replaced", old)
+	}
+	return out
+}
+
+// levelPASIngressNetworkRulesRefuse is TestLevelPASIngress_NetworkRulesRefuseAtEveryLevel
+// with the provider gateway and its payer a pair at PAS line (atPASLineFor).
+// At 2.0 each row is the minimal submission it has always been; at a later
+// line each row is the submission built at that line with the row's one
+// change. Each refusal is made before a line is settled, so a refused run
+// produces no line. The line control, beside the rows on the same pair at
+// every level, sends the line's unchanged submission through the route as
+// mounted, so the call has its exchange record, and asserts what
+// wantLegAtPASLine asserts at the line: at a later line that the leg goes at
+// it. At 2.0 it is the 2.0 counterpart of that control: the default line, which
+// the pair sends bare (atPASLineFor) and so names no line, so it asserts that
+// the request went bare and that the record shows it carried to no other
+// line. The rows themselves are unchanged at 2.0.
+func levelPASIngressNetworkRulesRefuse(t *testing.T, line string) {
 	base := pasIngressBundle("00001", "")
+	if line != "2.0" {
+		base = string(originatorBuiltConformantBundleAtLine(t, line, "MBR-COVERED"))
+	}
+	// at reads row's body at line: at20 on the minimal submission, atLine on
+	// the submission built at line.
+	at := func(at20 string, atLine func() string) string {
+		if line == "2.0" {
+			return at20
+		}
+		return atLine()
+	}
+	entryOf := func(b map[string]any, rt string) map[string]any {
+		for _, e := range b["entry"].([]any) {
+			if r := e.(map[string]any)["resource"].(map[string]any); r["resourceType"] == rt {
+				return r
+			}
+		}
+		t.Fatalf("fixture: the submission carries no %s", rt)
+		return nil
+	}
+	// An entry that cannot be read before the first Claim is refused by the
+	// subject read; one after it that could be a Claim, as in a submission
+	// whose Claim comes first (every built one), may be the amendment's
+	// operative Claim. Each is refused on authority at every level.
+	unreadableEntry := "parse bundle entry failed"
+	if line != "2.0" {
+		unreadableEntry = "PAS bundle has an entry that cannot be read and may be a Claim: whether it amends a prior authorization cannot be read"
+	}
 	rows := map[string]struct {
 		body   string
 		status int
 		msg    string
 		setup  func(*testing.T, *inProcessExchange)
 	}{
-		"unreadable":          {"{", http.StatusBadRequest, "parse claim bundle failed", nil},
-		"duplicate key":       {strings.Replace(base, `"type":"collection"`, `"type":"collection","type":"collection"`, 1), http.StatusBadRequest, "parse claim bundle failed", nil},
-		"not a Bundle":        {`{"resourceType":"Parameters"}`, http.StatusBadRequest, "PAS request is not a Bundle", nil},
-		"unreadable entry":    {strings.Replace(base, `"resourceType":"Patient","id":"MBR-COVERED"`, `"resourceType":7,"id":"MBR-COVERED"`, 1), http.StatusBadRequest, "parse bundle entry failed", nil},
-		"no Claim.patient":    {strings.Replace(base, `"resourceType":"Claim","patient":{"reference":"Patient/MBR-COVERED"}`, `"resourceType":"Claim"`, 1), http.StatusBadRequest, "PAS bundle missing Claim.patient", nil},
-		"no Coverage":         {levelPASBundleWithout(t, `,{"resource":{"resourceType":"Coverage","id":"cov1","beneficiary":{"reference":"Patient/MBR-COVERED"},"payor":[{"identifier":{"system":"urn:oid:2.16.840.1.113883.6.300","value":"00001"}}]}}`), http.StatusBadRequest, "PAS bundle carries no Coverage", nil},
-		"unknown member":      {strings.ReplaceAll(base, "MBR-COVERED", "MBR-NOBODY"), http.StatusBadRequest, "unknown member", nil},
-		"no registered payer": {pasIngressBundle("99999", ""), http.StatusUnprocessableEntity, "no registered payer for identifier", nil},
+		"unreadable": {"{", http.StatusBadRequest, "parse claim bundle failed", nil},
+		"duplicate key": {pasIngressReplace(t, base, `"type":"collection"`, `"type":"collection","type":"collection"`, false),
+			http.StatusBadRequest, "parse claim bundle failed", nil},
+		"not a Bundle": {`{"resourceType":"Parameters"}`, http.StatusBadRequest, "PAS request is not a Bundle", nil},
+		"unreadable entry": {at(strings.Replace(base, `"resourceType":"Patient","id":"MBR-COVERED"`, `"resourceType":7,"id":"MBR-COVERED"`, 1), func() string {
+			return pasIngressMutation(t, base, func(b map[string]any) { entryOf(b, "Patient")["resourceType"] = 7 })
+		}), http.StatusBadRequest, unreadableEntry, nil},
+		"no Claim.patient": {at(strings.Replace(base, `"resourceType":"Claim","patient":{"reference":"Patient/MBR-COVERED"}`, `"resourceType":"Claim"`, 1), func() string {
+			return pasIngressMutation(t, base, func(b map[string]any) { delete(entryOf(b, "Claim"), "patient") })
+		}), http.StatusBadRequest, "PAS bundle missing Claim.patient", nil},
+		"no Coverage": {at(levelPASBundleWithout(t, `,{"resource":{"resourceType":"Coverage","id":"cov1","beneficiary":{"reference":"Patient/MBR-COVERED"},"payor":[{"identifier":{"system":"urn:oid:2.16.840.1.113883.6.300","value":"00001"}}]}}`), func() string {
+			return pasIngressMutation(t, base, func(b map[string]any) {
+				var kept []any
+				for _, e := range b["entry"].([]any) {
+					if e.(map[string]any)["resource"].(map[string]any)["resourceType"] != "Coverage" {
+						kept = append(kept, e)
+					}
+				}
+				b["entry"] = kept
+			})
+		}), http.StatusBadRequest, "PAS bundle carries no Coverage", nil},
+		"unknown member": {pasIngressReplace(t, base, "MBR-COVERED", "MBR-NOBODY", true), http.StatusBadRequest, "unknown member", nil},
+		"no registered payer": {at(pasIngressBundle("99999", ""), func() string {
+			return pasIngressReplace(t, base, `"system":"urn:oid:2.16.840.1.113883.6.300","value":"00001"`, `"system":"urn:oid:2.16.840.1.113883.6.300","value":"99999"`, true)
+		}), http.StatusUnprocessableEntity, "no registered payer for identifier", nil},
 		// Under the participant's own setting; by default the pair is carried.
 		"route": {base, http.StatusUnprocessableEntity, "no shared contract line", func(t *testing.T, env *inProcessExchange) {
 			env.originator.cfg.RequireSharedLine = true
 			declareRecipientVersions(t, env, []string{"pa.crd@2.0"})
 		}},
 	}
+	// rig is the provider's gateway at level, its payer and it a pair at line.
+	rig := func(t *testing.T, level ConformanceEnforcement) *inProcessExchange {
+		env := newInProcessExchange(t)
+		env.originator.cfg.ConformanceEnforcement = level
+		// The participant opted in to checking members, so an unknown member is refused.
+		env.originator.cfg.RequireKnownMembers = true
+		atPASLineFor(t, line)(env.originator)
+		return env
+	}
+	for _, level := range allLevels {
+		t.Run("line control/"+level.String(), func(t *testing.T) {
+			env := rig(t, level)
+			env.payerReturns(LegResult{Response: testResponse(pendedAnswerAt(t, line))})
+			var got exchangeRecords
+			env.originator.cfg.ExchangeObserved = got.observe
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/Claim/$submit", strings.NewReader(base))
+			req.Header.Set("Content-Type", "application/fhir+json")
+			env.originator.ingressRoute(RoutePAS)(rec, req)
+			if rec.Code != http.StatusOK || env.routeHitCount() != 1 {
+				t.Fatalf("the unchanged submission must be carried once: %d (network hits %d) %s", rec.Code, env.routeHitCount(), rec.Body)
+			}
+			wantCarriedExactly(t, env, base)
+			wantLegAtPASLine(t, env, got.only(t), line)
+		})
+	}
 	for name, row := range rows {
 		for _, level := range allLevels {
 			t.Run(name+"/"+level.String(), func(t *testing.T) {
-				env := newInProcessExchange(t)
-				env.originator.cfg.ConformanceEnforcement = level
-				// The participant opted in to checking members, so an unknown member is refused.
-				env.originator.cfg.RequireKnownMembers = true
+				env := rig(t, level)
 				if row.setup != nil {
 					row.setup(t, env)
 				}

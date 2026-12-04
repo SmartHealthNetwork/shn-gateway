@@ -121,8 +121,19 @@ func CheckModuleClientScopes(module string, scopes []string) error {
 type ingressCallerKey struct{}
 
 // ingressCaller is the client the ingress verified for one call; empty when
-// none was (the test bypass, or a handler driven without the route).
-type ingressCaller struct{ client string }
+// none was (the test bypass, or a handler driven without the route). direct
+// is the call's direct bearer as verified, once (verifyDirectBearerClaims).
+type ingressCaller struct {
+	client string
+	direct *directBearerOutcome
+}
+
+// ingressCallerOf is the call's caller holder; nil for a handler driven
+// without one.
+func ingressCallerOf(ctx context.Context) *ingressCaller {
+	c, _ := ctx.Value(ingressCallerKey{}).(*ingressCaller)
+	return c
+}
 
 // withIngressCaller gives an ingress call a caller holder.
 func withIngressCaller(h http.HandlerFunc) http.HandlerFunc {

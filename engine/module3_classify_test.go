@@ -111,6 +111,8 @@ func verdictName(v Verdict) string {
 		return "deeper"
 	case VerdictUnavailable:
 		return "unavailable"
+	case VerdictUnchecked:
+		return "unchecked"
 	}
 	return "valid"
 }
@@ -139,6 +141,17 @@ func TestClassifyFHIRByMessageID(t *testing.T) {
 		{"invariant", invalid(errIssue("http://hl7.org/fhir/StructureDefinition/Period#per-1", []string{"Coverage.period"},
 			"Constraint failed: per-1: 'If present, start SHALL have a lower value than end'")), VerdictDeeper},
 		{"licensed terminology", invalid(errIssue("Terminology_PassThrough_TX_Message", []string{"Coverage.type"}, "CodeSystem is unknown")), VerdictDeeper},
+		// The code system the lane could not check, in the lanes' own words: a
+		// gap, under HAPI 8.12's pass-through id and under the id HAPI 9.0 gives
+		// the same verdict, each the lanes' issue verbatim.
+		{"a code system the lane could not check, HAPI 8.12", invalid(errIssue("Terminology_PassThrough_TX_Message", []string{"Coverage.type"},
+			"CodeSystem is unknown and can't be validated: https://codesystem.x12.org/005010/1365 for 'https://codesystem.x12.org/005010/1365#1'")), VerdictUnchecked},
+		{"a code system the lane could not check, HAPI 9.0", invalid(errIssue("UNKNOWN_CODESYSTEM", []string{"Coverage.type"},
+			"CodeSystem is unknown and can't be validated: https://codesystem.x12.org/005010/1365 for 'https://codesystem.x12.org/005010/1365#1'")), VerdictUnchecked},
+		// The validator core's own message under that id, which HAPI 8.12 gave
+		// it too, is not the terminology service's verdict: it stays structural.
+		{"the validator core's own UNKNOWN_CODESYSTEM message", invalid(errIssue("UNKNOWN_CODESYSTEM", []string{"Coverage.type"},
+			"A definition for CodeSystem 'http://example.org/fhir/CodeSystem/local' could not be found, so the code cannot be validated")), VerdictInvalid},
 		{"a structural error beside a deeper one", invalid(
 			errIssue("Terminology_TX_NoValid_1_CC", []string{"Coverage.type"}, "None of the codings provided"),
 			errIssue("Validation_VAL_Profile_Minimum", []string{"Coverage"}, "Coverage.status: minimum required = 1")), VerdictInvalid},

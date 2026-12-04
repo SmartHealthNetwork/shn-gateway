@@ -37,8 +37,9 @@ const defaultExchangeTTL = 168 * time.Hour
 // exchangeBreakerOpen is how long the exchange seam stops touching the database after a
 // round trip failed. Every CRD/DTR/PAS request makes two synchronous calls through this
 // seam (Begin's insert, AppendLeg's transaction) plus a once-a-minute purge, each bounded
-// only by storeTimeout — so an unreachable database adds that bound to every request on a
-// path that does not otherwise need the database at all (a direct-bearer CRD relay). The
+// only by storeTimeout — so an unreachable database adds that bound to every request,
+// whether or not the request needs the database otherwise (a direct-bearer CRD relay
+// needs only the replay record, which is not behind this breaker). The
 // seam is best-effort by contract, so skipping it costs nothing an outage was not already
 // costing: 5 s is short enough that a blip re-arms the correlation records within a
 // handful of requests and long enough that a sustained outage stops dominating latency.

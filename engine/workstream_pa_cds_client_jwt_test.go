@@ -150,6 +150,79 @@ func TestCDSClientJWT_OnlyCRDCarriesTheJWT(t *testing.T) {
 	}
 }
 
+// TestCDSClientJWT_HookCallCarriesTheJWTAtEveryLevel: a payer's gateway whose
+// participant set up a signing key for its CDS calls sends each CRD hook call
+// with a client JWT at every level, none included: it verifies against the
+// key, its aud is the exact URL called, and its jku is the one configured, or
+// absent where none is (the key is then exchanged out of band). The JWT exists
+// only under that credential setup, not a conformance level. It runs at each
+// line, the payer's gateway and its own system declaring that one line. CRD
+// matrix rows CDSH-trusting-cds-clients-78 and -87.
+func TestCDSClientJWT_HookCallCarriesTheJWTAtEveryLevel(t *testing.T) {
+	pk, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := smartauth.NewCDSClientKey("ES384", pk, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"2.0", "2.1", "2.2"} {
+		declared := []string{"pa.crd@" + line, "pa.dtr@" + line, "pa.pas@" + line}
+		for _, level := range allLevels {
+			for _, jku := range []string{"https://payer-gw.example/cds-client/jwks.json", ""} {
+				t.Run(line+"/"+level.String()+"/jku="+jku, func(t *testing.T) {
+					srv, seen := cdsAuthPayer(t)
+					cds, err := smartauth.NewClientJWTHTTPClient(key, smartauth.ClientJWTConfig{
+						Issuer: func() (string, bool) { return "https://payer-gw.example", true },
+						JKU:    func() string { return jku },
+						Now:    fixedClock,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					n := NewNativeResponder(&http.Client{Transport: accessTokenTransport{}}, srv.URL, fixedClock,
+						WithCRDService("order-sign-crd"), WithCDSClient(cds), WithConformancePolicy(NewConformancePolicy(level)),
+						WithOwnContractVersions(declared), WithDeclaredContractVersions(declared))
+					if res, err := n.Handle(context.Background(), "crd-order-select", "c", "p", cdsRequest("order-sign")); err != nil || res.Status != 0 {
+						t.Fatalf("CRD: err=%v status=%d msg=%s", err, res.Status, res.Message)
+					}
+					var hook *authSeen
+					for _, s := range seen() {
+						if s.path == "/cds-services/order-sign-crd" {
+							s := s
+							hook = &s
+						}
+					}
+					if hook == nil {
+						t.Fatalf("the hook call never reached the payer's system: %v", seen())
+					}
+					raw, ok := strings.CutPrefix(hook.auth, "Bearer ")
+					if !ok || raw == "access-token-1" {
+						t.Fatalf("hook Authorization %q, want a client JWT", hook.auth)
+					}
+					claims := jwt.MapClaims{}
+					tok, err := jwt.ParseWithClaims(raw, claims, func(*jwt.Token) (any, error) { return &pk.PublicKey, nil },
+						jwt.WithValidMethods([]string{"ES384"}), jwt.WithTimeFunc(fixedClock))
+					if err != nil {
+						t.Fatalf("hook JWT does not verify: %v", err)
+					}
+					if want := srv.URL + hook.path; claims["aud"] != want {
+						t.Fatalf("hook aud %v, want the exact URL called %s", claims["aud"], want)
+					}
+					got, has := tok.Header["jku"]
+					if jku == "" && has {
+						t.Fatalf("hook JWT has jku %v, want none where none is configured", got)
+					}
+					if jku != "" && got != jku {
+						t.Fatalf("hook JWT jku %v, want %s", got, jku)
+					}
+				})
+			}
+		}
+	}
+}
+
 // cdsJWKSPayerConfig is a payer gateway's config serving set as its CDS client
 // key's JWK Set.
 func cdsJWKSPayerConfig(t *testing.T, role string, set []byte) Config {

@@ -74,7 +74,7 @@ func TestDirectBearerSchemeIsCaseInsensitive(t *testing.T) {
 			}
 			r, _ := http.NewRequest(http.MethodPost, aud, nil)
 			r.Header.Set("Authorization", header)
-			if _, got := s.verifyDirectBearer(r); got != c.ok {
+			if _, got, _ := s.verifyDirectBearer(r); got != c.ok {
 				t.Fatalf("verifyDirectBearer(%q): %v, want %v", c.name, got, c.ok)
 			}
 		})

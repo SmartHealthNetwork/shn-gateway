@@ -31,6 +31,11 @@ public final class BuildBackportTest {
                 }
             }
             Files.write(original, originalBytes);
+            Map<String, ZipEntry> warMembers = new TreeMap<>(Map.of("org/springframework/boot/loader/launch/PropertiesLauncher.class",
+                    new ZipEntry("org/springframework/boot/loader/launch/PropertiesLauncher.class")));
+            BuildBackport.requireLauncher(warMembers, "org.springframework.boot.loader.launch.PropertiesLauncher");
+            rejects(() -> BuildBackport.requireLauncher(warMembers, "org.springframework.boot.loader.PropertiesLauncher"), "a launcher the WAR does not carry");
+            rejects(() -> BuildBackport.requireLauncher(warMembers, "org/springframework/boot/loader/launch/PropertiesLauncher"), "a launcher that is no class name");
             byte[] changed = "replacement bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8);
             Path first = dir.resolve("first.zip"), second = dir.resolve("second.zip");
             BuildBackport.replace(original, first, "target.jar", changed, true);
@@ -80,6 +85,8 @@ public final class BuildBackportTest {
                 rejects(() -> BuildBackport.requireTuple("", tuple.child(), tuple.warHash(), tuple.size()), "missing tuple");
             }
             rewrites(dir);
+            renames(dir);
+            tomcat(dir, Path.of(args[1]));
             pins(dir, Path.of(args[0]), Path.of(args[1]));
             System.out.println("PASS packaging checks=" + checks);
         } finally {
@@ -115,9 +122,87 @@ public final class BuildBackportTest {
         Map<String, byte[]> outputs = new TreeMap<>();
         for (String name : BuildBackport.REGEX_OUTPUT_CLASSES) outputs.put(name, replacement);
         var regex = BuildBackport.regexDelta(outputs);
-        check(regex.replaced().keySet().equals(Set.of(BuildBackport.REGEX_PACKAGE + "RegexTimeout.class")), "regex replacement set");
-        check(regex.removed().equals(Set.of(BuildBackport.REGEX_PACKAGE + "RegexTimeout$InterruptibleCharSequence.class")), "regex removal set");
-        check(regex.added().size() == 4, "regex addition set");
+        // 6.10.3 already carries 7.0.3's deadline classes, so they are replaced and nothing is removed;
+        // the removal path stays covered by the synthetic deltas above.
+        check(regex.replaced().keySet().equals(Set.of(BuildBackport.REGEX_PACKAGE + "RegexTimeout.class",
+                BuildBackport.REGEX_PACKAGE + "RegexTimeout$DeadlineCharSequence.class", BuildBackport.REGEX_PACKAGE + "RegexTimeout$RegexTimeoutException.class")), "regex replacement set");
+        check(regex.removed().isEmpty(), "regex removal set");
+        check(regex.added().keySet().equals(Set.of(BuildBackport.REGEX_PACKAGE + "PrimitiveRegexes.class",
+                BuildBackport.REGEX_PACKAGE + "PrimitiveRegexes$PrimitiveMatcher.class")), "regex addition set");
+    }
+    /** A renamed member keeps its place and its member's method, with the new name and bytes. */
+    private static void renames(Path dir) throws Exception {
+        Path original = dir.resolve("rename.zip"), deflated = dir.resolve("rename-deflated.zip");
+        String[] names = {"kept.txt", "old-1.jar", "middle.txt", "WEB-INF/lib-provided/api.jar"};
+        archive(original, Set.of("kept.txt", "old-1.jar"), names);
+        archive(deflated, Set.of("kept.txt"), names);
+        byte[] bytes = "renamed bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var delta = new BuildBackport.Delta(Map.of(), Map.of(), Set.of(), Map.of("old-1.jar", new BuildBackport.Rename("new-2.jar", bytes)));
+        Path out = dir.resolve("rename-out.zip");
+        BuildBackport.rewrite(original, out, delta, false);
+        BuildBackport.verifyDelta(original, out, delta);
+        try (ZipFile after = new ZipFile(out.toFile())) {
+            check(after.stream().map(ZipEntry::getName).toList().equals(List.of("kept.txt", "new-2.jar", "middle.txt", "WEB-INF/lib-provided/api.jar")), "a rename keeps the member's place");
+            check(Arrays.equals(after.getInputStream(after.getEntry("new-2.jar")).readAllBytes(), bytes), "renamed bytes");
+            check(after.getEntry("new-2.jar").getMethod() == ZipEntry.STORED, "a rename keeps the member's method");
+        }
+        check(Arrays.equals(centralMetadata(original, "middle.txt"), centralMetadata(out, "middle.txt")), "unchanged entry metadata changed in a rename");
+        var to = new BuildBackport.Rename("t.jar", bytes);
+        rejects(() -> BuildBackport.rewrite(original, dir.resolve("n1.zip"), new BuildBackport.Delta(Map.of(), Map.of(), Set.of(), Map.of("absent.jar", to)), false), "a rename of a missing member");
+        rejects(() -> BuildBackport.rewrite(original, dir.resolve("n2.zip"), new BuildBackport.Delta(Map.of(), Map.of(), Set.of(), Map.of("old-1.jar", new BuildBackport.Rename("kept.txt", bytes))), false), "a rename onto an existing member");
+        rejects(() -> BuildBackport.rewrite(original, dir.resolve("n3.zip"), new BuildBackport.Delta(Map.of(), Map.of(), Set.of(), Map.of("old-1.jar", to, "middle.txt", to)), false), "two renames onto one name");
+        rejects(() -> BuildBackport.rewrite(original, dir.resolve("n4.zip"), new BuildBackport.Delta(Map.of("old-1.jar", bytes), Map.of(), Set.of(), Map.of("old-1.jar", to)), false), "a rename of a replaced member");
+        rejects(() -> BuildBackport.rewrite(original, dir.resolve("n5.zip"), new BuildBackport.Delta(Map.of(), Map.of(), Set.of("old-1.jar"), Map.of("old-1.jar", to)), false), "a rename of a removed member");
+        rejects(() -> BuildBackport.rewrite(original, dir.resolve("n6.zip"), new BuildBackport.Delta(Map.of(), Map.of("t.jar", bytes), Set.of(), Map.of("old-1.jar", to)), false), "a rename onto an addition");
+        // verifyDelta: the renamed member moved, its bytes changed, or its method changed.
+        Path moved = dir.resolve("rename-moved.zip"), recompressed = dir.resolve("rename-recompressed.zip");
+        BuildBackport.rewrite(original, moved, new BuildBackport.Delta(Map.of(), Map.of("new-2.jar", bytes), Set.of("old-1.jar")), false);
+        rejects(() -> BuildBackport.verifyDelta(original, moved, delta), "a renamed member moved to the end");
+        rejects(() -> BuildBackport.verifyDelta(original, out, new BuildBackport.Delta(Map.of(), Map.of(), Set.of(), Map.of("old-1.jar", new BuildBackport.Rename("new-2.jar", "other".getBytes())))), "a renamed member's bytes changed");
+        BuildBackport.rewrite(deflated, recompressed, delta, false);
+        rejects(() -> BuildBackport.verifyDelta(original, recompressed, delta), "a renamed member's method changed");
+    }
+    /**
+     * The WAR's Tomcat JARs: exactly the pinned set, stored, ahead of every lib-provided JAR, and
+     * classpath.idx naming exactly them. The pinned JARs are the build's own, under tomcat/.
+     */
+    private static void tomcat(Path dir, Path source) throws Exception {
+        Map<String, byte[]> jars = new TreeMap<>();
+        for (String name : BuildBackport.TOMCAT.keySet()) jars.put(name, Files.readAllBytes(source.resolve("tomcat").resolve(Path.of(name).getFileName().toString())));
+        String index = "";
+        for (String name : BuildBackport.TOMCAT.keySet()) index += "- \"" + name + "\"\n";
+        String provided = "WEB-INF/lib-provided/jakarta.servlet-api-6.1.0.jar";
+        Path good = dir.resolve("tomcat-good.war");
+        war(good, jars, index, provided, false, null);
+        BuildBackport.requireOnlyPinnedTomcat(good);
+        String core = BuildBackport.tomcatEntry("core", BuildBackport.TOMCAT_TO), old = BuildBackport.tomcatEntry("core", BuildBackport.TOMCAT_FROM);
+        Map<String, byte[]> extra = new TreeMap<>(jars); extra.put(old, "11.0.22".getBytes());
+        Map<String, byte[]> missing = new TreeMap<>(jars); missing.remove(core);
+        Map<String, byte[]> changed = new TreeMap<>(jars); changed.put(core, "other".getBytes());
+        Map<String, Path> wars = new TreeMap<>();
+        wars.put("an 11.0.22 JAR left", war(dir.resolve("t1.war"), extra, index, provided, false, null));
+        wars.put("a pinned JAR missing", war(dir.resolve("t2.war"), missing, index, provided, false, null));
+        wars.put("a pinned JAR's bytes changed", war(dir.resolve("t3.war"), changed, index, provided, false, null));
+        wars.put("the pinned JARs after a lib-provided JAR", war(dir.resolve("t4.war"), jars, index, provided, true, null));
+        wars.put("a pinned JAR deflated", war(dir.resolve("t5.war"), jars, index, provided, false, core));
+        wars.put("classpath.idx naming 11.0.22", war(dir.resolve("t6.war"), jars, index.replace(core, old), provided, false, null));
+        wars.put("classpath.idx naming a JAR twice", war(dir.resolve("t7.war"), jars, index + "- \"" + core + "\"\n", provided, false, null));
+        for (var entry : wars.entrySet()) rejects(() -> BuildBackport.requireOnlyPinnedTomcat(entry.getValue()), entry.getKey());
+    }
+    /** A WAR of the given JARs (stored, but for deflatedJar), classpath.idx and one lib-provided JAR, first or last. */
+    private static Path war(Path file, Map<String, byte[]> jars, String index, String provided, boolean providedFirst, String deflatedJar) throws Exception {
+        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(file))) {
+            if (providedFirst) put(out, provided, "api".getBytes(), true);
+            for (var jar : jars.entrySet()) put(out, jar.getKey(), jar.getValue(), !jar.getKey().equals(deflatedJar));
+            if (!providedFirst) put(out, provided, "api".getBytes(), true);
+            put(out, BuildBackport.CLASSPATH_INDEX, index.getBytes(java.nio.charset.StandardCharsets.UTF_8), false);
+        }
+        return file;
+    }
+    private static void put(ZipOutputStream out, String name, byte[] bytes, boolean stored) throws Exception {
+        ZipEntry entry = new ZipEntry(name);
+        if (stored) { CRC32 crc = new CRC32(); crc.update(bytes); entry.setMethod(ZipEntry.STORED); entry.setSize(bytes.length); entry.setCrc(crc.getValue()); }
+        out.putNextEntry(entry); out.write(bytes); out.closeEntry();
     }
     /** A mutated pin, or mutated bytes under the true pin, fails: a HAPI bump stops here until someone looks. */
     private static void pins(Path dir, Path utilities, Path source) throws Exception {
@@ -147,12 +232,16 @@ public final class BuildBackportTest {
         Path libs = Files.createDirectory(dir.resolve("libs"));
         String guard = BuildBackport.REGEX_PACKAGE + "RegexTimeout.class";
         rejects(() -> BuildBackport.requireOneRegexGuard(libs), "no regex guard on the classpath");
-        archive(libs.resolve("org.hl7.fhir.utilities-6.9.12.jar"), guard, "other.txt");
+        archive(libs.resolve("org.hl7.fhir.utilities-6.10.3.jar"), guard, "other.txt");
         BuildBackport.requireOneRegexGuard(libs);
         archive(libs.resolve("shaded.jar"), guard, "other.txt");
         rejects(() -> BuildBackport.requireOneRegexGuard(libs), "a second regex guard on the classpath");
     }
     private static void archive(Path file, String... names) throws Exception {
+        archive(file, Set.of(names[0]), names);
+    }
+    /** As above, with the named members stored and the rest deflated. */
+    private static void archive(Path file, Set<String> stored, String... names) throws Exception {
         try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(file))) {
             for (String name : names) {
                 byte[] bytes = (name + " retained bytes").getBytes();
@@ -160,7 +249,7 @@ public final class BuildBackportTest {
                 entry.setTimeLocal(LocalDateTime.of(2020, 2, 3, 4, 5, 6));
                 entry.setComment("retained comment");
                 entry.setExtra(new byte[]{(byte) 0xfe, (byte) 0xca, 2, 0, 1, 2});
-                if (name.equals(names[0])) { CRC32 crc = new CRC32(); crc.update(bytes); entry.setMethod(ZipEntry.STORED); entry.setSize(bytes.length); entry.setCrc(crc.getValue()); }
+                if (stored.contains(name)) { CRC32 crc = new CRC32(); crc.update(bytes); entry.setMethod(ZipEntry.STORED); entry.setSize(bytes.length); entry.setCrc(crc.getValue()); }
                 out.putNextEntry(entry); out.write(bytes); out.closeEntry();
             }
         }

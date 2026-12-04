@@ -95,8 +95,8 @@ with an invalid result, is your choice (`CONFORMANCE_ENFORCEMENT` below):
 | `FHIR_VALIDATE_URL` | A FHIR `$validate` endpoint (a HAPI server with the Da Vinci CRD/DTR/PAS + US Core IGs loaded). The production path. |
 | `SHN_FAKE_VALIDATOR` | **Not supported.** From v0.63.0 a released gateway refuses to boot when it is set to any value, at every `CONFORMANCE_ENFORCEMENT` level: it selected a stand-in validator that accepted almost everything, and it remains only in SHN's own test builds. For a first wiring test, run [`deploy/eval`](../deploy/eval/README.md), which pairs the gateway with a real validator; to run your own, use the sidecar below; or, from v0.63.0, run at `CONFORMANCE_ENFORCEMENT=none`, which needs no validator ([below](#running-at-none-without-a-validator)). |
 | `CDS_ADVERTISE_HOOKS` | Optional. A comma-separated list of the CDS Hooks your provider ingress advertises and dispatches, from `order-sign`, `order-select`, `order-dispatch`. Unset advertises every hook the network carries. Set it only to narrow: when no payer your gateway routes to carries a hook's leg, advertising it promises a service that can only fail at routing; a request to a service id you do not advertise is refused with `404` and the ids you offer. A hook the network does not carry refuses to boot. This is an interim override — the network does not yet carry a declaration of the hooks each payer offers, and the listing will derive from routing once it does. |
-| `CONFORMANCE_ENFORCEMENT` | `none` (the default when unset, from v1.0.0), `observe` (the default when unset before v1.0.0), `structural` or `strict`. Payload conformance is your opt-in: left unset, a gateway from v1.0.0 runs no payload check, records no finding and needs no validator; its boot line says `conformance enforcement=none (CONFORMANCE_ENFORCEMENT unset)`. A level applies only to what each leg's check covers (a resource's declared profiles, else its base FHIR R4 definition, except that from v1.12.0, at `structural` and `strict`, a payer's PAS answer that declares no profile is checked against its line's own PAS profile. A `$submit` or update answer's response Bundle is checked against `profile-pas-response-bundle` and a bare ClaimResponse against `profile-claimresponse`, and an inquiry answer against the inquiry ones. The profile is unversioned, so each line's validator applies its own; one validator serving every line applies the one it loaded, so run a lane per line. The answer is valid when any candidate line accepts it; a carried PAS request is not `$validate`d by the requester's gateway, and from v1.13.0 the payer's gateway checks it at `structural` and `strict` before its system sees it, against what it declares or its line's request Bundle profile (`profile-pas-request-bundle`, or `profile-pas-inquiry-request-bundle` on an `$inquire`), valid when any candidate line accepts it, and does not check it at `observe`; from v0.63.0 the payer's answer to one is `$validate`d; a carried DTR questionnaire package request is not, and from v1.0.0 the payer's answer to one is, against the operation's output Parameters profile at the lines whose profile constrains the parameter names it uses): see [INTEGRATION.md](INTEGRATION.md#conformance-enforcement). At `none` no payload conformance check runs (no FHIR profile validation, no CDS Hooks response rules, no content checks) and no finding is recorded. At `observe` every check runs, each defect is recorded as a finding in your gateway's log and observer stream, and the message is carried as sent, apart from the gateway's registered edits (the callback removed, and, when the provider opts in with `ENRICH_NATIVE_REQUESTS=true`, prefetch and coverage obtained; participant protocol §7a.4); a validator that cannot be reached is recorded the same way. From v0.60.0, at `observe` a check that can only record does not hold the message: it is queued, and its finding is written when the validator answers. The queue is bounded: a check that finds it full is dropped, and the gateway logs `gateway: observe check dropped` (on the 1st, 2nd, 4th, 8th… drop). One kind of check still waits: the check of a payload this gateway itself translated between IG lines, which refuses at every level. (Before v0.63.0 a payer gateway's checks of the decision ExplanationOfBenefits it built also waited, sharing at most 2 seconds per exchange; from v0.63.0 it builds none.) At `structural` every check runs, a message whose structure is broken (a missing required element, an element the resource does not define, a value of the wrong JSON type or one that cannot be read, a CDS Hooks answer that cannot be read or lacks a required member, a request or answer the gateway cannot read, or a validator result the gateway cannot classify) is refused as at `strict`, and every other defect is recorded as at `observe`. Of FHIR profile issues, only invariants and the validator's recognized issues for a code outside its code list (licensed code systems included) are recorded. From v0.55.0 that includes a code system the validator does not know (`Terminology_TX_System_Unknown`, which it reports as an error only for a system in the HL7 FHIR namespace, a misspelled HL7 system URL included): an unknown code system is recorded and the message relayed when nothing else in it refuses at this level, where earlier releases refused it. Any other terminology issue refuses, and every other FHIR profile issue and every fatal issue refuses; an unreachable validator is recorded, and so is a regex check the validator could not run (`TYPE_SPECIFIC_CHECKS_DT_PRIMITIVE_REGEX_EXCEPTION`, which a validator gives when a regex overruns its time limit, or, from v1.2.0, `REGEX_MATCH_TIMED_OUT`, for a regex a profile sets), and, from v1.8.0, a profile the payload itself declares in `meta.profile` that the validator does not hold (`VALIDATION_VAL_PROFILE_UNKNOWN_NOT_POLICY` naming that element and quoting its profile is read so on its own; a `Validation_VAL_Profile_Unknown` quoting the same profile beside it is read with it; the finding names it in `unresolvedProfiles`), unless an issue that refuses at this level is beside it. Such a profile is no defect a no-match summary follows from: an entry's no-match summary (`BUNDLE_BUNDLE_ENTRY_MULTIPLE_PROFILES_NO_MATCH`, `Validation_VAL_Profile_NoMatch`) reads as it would without such a profile beside it, so one nothing else excuses still refuses at this level. Where the payload is read at several lines (a payer's answer at the candidate lines the check consults), such a profile is a check that could not run only when no line the check consulted holds it: one another of those lines holds (another IG line's own profile, say) was checked there, and the line that lacks it reads it as a structural issue. A known limit: the lines consulted are those the check reads the payload at (for a questionnaire package answer, its own name family's: 2.0 and 2.1, or 2.2), so a profile only a lane outside them holds reads as unchecked: carried, recorded at `observe`, never a pass. So does a profile only a lane that did not answer, or stopped without a verdict, would have held: that lane is an outage, recorded and carried at `observe` and `structural` and refused with `500` at `strict`, as any outage is. The observer's `validate.result` reports each lane alone, so where another line held the profile, the lane that lacks it says `validator unavailable` there while the check's finding reads it as structural. Each is a check that could not run, never a pass: at `observe` it is recorded the same way, and at `strict` it refuses with the gateway's own `500`, as an unreachable validator does; for a declared profile the refusal says `profile could not be checked: <profiles>`, naming them as the finding's `unresolvedProfiles` does, where an unreachable validator's says `validator unavailable`. A profile the gateway asks the validator for explicitly is not the payload's declaration, and a validator that does not hold it is a structural issue. Nor is a profile on a questionnaire response the gateway's own engine filled for module 1 (its managed `$populate` fill or its automatic fill, not a response your own `PROVIDER_DTR_POPULATE_URL` engine returned): every profile such a response declares, the line's DTR profile the gateway adds included, is the gateway's own and asked for at its DTR check, so a validator that does not hold one refuses it there as a structural issue. At `strict` a defect refuses the message, and the refusal names the rule and the issues it was based on; an unreachable validator refuses with `500`. From v1.12.0, at every level, `strict` included, a FHIR result whose every error is a code the validator could not check is a terminology gap, not a defect. That means a code in a code system the lane does not hold, X12 or any other, so it could neither check the code nor expand the value set bound there, or a slice-match consequence of one on the same entry. The message is carried, and the finding records verdict `unchecked` with `uncheckedCodeSystems` naming those code systems. A code the validator checked and did not find, and any other defect beside a gap, decides as before. A payload module 2 translated between IG lines is SHN's own edit: it is refused at every level for any defect, and a code the target line's lane could not check is recorded as `unchecked` there too and the message carried (see `TRANSLATE_IG_LINES` for the profile it is checked at). From v1.12.0 a PAS 2.1 or 2.2 request Bundle that declares the line's request Bundle profile is read per entry, as `TRANSLATE_IG_LINES` describes, so it gets a verdict where the validator would stop without one (`HAPI-0389`) and the check would read `unavailable`. The observer's `validate.result` and `crd.embedded.validated` say `unchecked` for such a result, not `invalid`. A gateway at `observe` waits up to 10 seconds on stop for its queued checks, one step of its stop sequence, so give its container the 45-second stop timeout [DEPLOYMENT.md](DEPLOYMENT.md#stopping-the-gateway) gives (Docker's default is 10); a gateway stopped sooner loses the findings of the checks still queued. From v0.62.0, a payer's PAS `$submit` or amendment answer the gateway cannot read (`answer.shape`) is read by the graph rule of its IG line (PAS 2.0.1: every reference resolves, the request Claim's included; 2.1.0: only that `ClaimResponse.request` names the request Claim; 2.2.1: every reference resolves except one to the request Claim, which `request` must name), at the answer's candidate lines, in the order its FHIR profile is certified at, at the routed line and the lines the gateway has a validator lane for (a validator serving several lines judges an answer once, at the first of them): valid on any line is valid, and an answer read at a line after the first is recorded at that line. So a gateway with a 2.1 validator lane carries any PAS answer that names its request Claim, however incomplete for 2.0.1 or 2.2.1, and a rule only one line states (PAS 2.2.1's inquiry-answer rule that a ClaimResponse name its Claim or give a Data Absent Reason) refuses only where every candidate line carries it (gateway CHANGELOG.md, "A PAS answer is read at its IG line"). Network rules refuse at every level: authentication, authority (including a token presented with a request other than the one it was issued for), consent, the patient binding (each gateway identifies the member the request names by its own system), routing, replay, a repeated member name in any body, a coverage eligibility batch of more requests than one exchange is recorded under (`413`, from v0.63.0), and the check of a payload this gateway itself translated between IG lines. From v0.62.0 an answer whose frame states another contract line than its leg was routed at is relayed, and refused only under `REQUIRE_SHARED_LINE=true`. Any other value refuses to boot. |
-| `CONFORMANCE_TOLERATE_PEERS` | Optional, unset by default. From shn-gateway v1.0.0. The payers whose answers your gateway tolerates: payer identities as `<system>\|<value>` (the identity a member's Coverage names, which the exchange is routed by), comma-separated, for example `urn:oid:2.16.840.1.113883.6.300\|00001`. At `structural` or `strict`, a defect the FHIR profile check of a listed payer's DTR or PAS answer would refuse (an answer to a request your gateway sends, or to one it carries for your system through its Da Vinci ingress) is recorded instead and the answer carried; the finding is marked `tolerated: true`. Only that check is tolerated: the content rules on an answer (its IG line's answer graph, `answer.shape`, and its patient linkage, `patient.answer`) and the CDS Hooks answer check refuse as ever, as do network rules and the gateway's own edits; a check that could not run is never tolerated (`500` at `strict`). An answer from an exchange routed by several payer identities is tolerated only when every one is listed. Unset, or empty, tolerates no one: no payer, the network's reference payers included, is exempt by default. The list is logged at boot (`gateway: conformance tolerated peers=…`, `none` when unset); an entry without both parts, or listed twice, refuses to boot. At `none` and `observe` nothing is refused, so the list changes nothing. A hosted gateway cannot set it yet. |
+| `CONFORMANCE_ENFORCEMENT` | `none` (the default when unset, from v1.0.0), `observe` (the default when unset before v1.0.0), `structural` or `strict`. Payload conformance is your opt-in: left unset, a gateway from v1.0.0 runs no payload check, records no finding and needs no validator; its boot line says `conformance enforcement=none (CONFORMANCE_ENFORCEMENT unset)`. A level applies only to what each leg's check covers (a resource's declared profiles, else its base FHIR R4 definition, except that from v1.12.0, at `structural` and `strict`, a payer's PAS answer that declares no profile is checked against its line's own PAS profile. A `$submit` or update answer's response Bundle is checked against `profile-pas-response-bundle` and a bare ClaimResponse against `profile-claimresponse`, and an inquiry answer against the inquiry ones. The profile is unversioned, so each line's validator applies its own; one validator serving every line applies the one it loaded, so run a lane per line. The answer is valid when any candidate line accepts it; a carried PAS request is not `$validate`d by the requester's gateway, and from v1.13.0 the payer's gateway checks it at `structural` and `strict` before its system sees it, against what it declares or its line's request Bundle profile (`profile-pas-request-bundle`, or `profile-pas-inquiry-request-bundle` on an `$inquire`), valid when any candidate line accepts it, and does not check it at `observe`; from v0.63.0 the payer's answer to one is `$validate`d; a carried DTR questionnaire package request is not, and from v1.0.0 the payer's answer to one is, against the operation's output Parameters profile at the lines whose profile constrains the parameter names it uses): see [INTEGRATION.md](INTEGRATION.md#conformance-enforcement). At `none` no payload conformance check runs (no FHIR profile validation, no CDS Hooks response rules, no content checks) and no finding is recorded. At `observe` every check runs, each defect is recorded as a finding in your gateway's log and observer stream, and the message is carried as sent, apart from the gateway's registered edits (the callback removed, and, when the provider opts in with `ENRICH_NATIVE_REQUESTS=true`, prefetch and coverage obtained; participant protocol §7a.4); a validator that cannot be reached is recorded the same way. From v0.60.0, at `observe` a check that can only record does not hold the message: it is queued, and its finding is written when the validator answers. The queue is bounded: a check that finds it full is dropped, and the gateway logs `gateway: observe check dropped` (on the 1st, 2nd, 4th, 8th… drop). (Before v0.63.0 a payer gateway's checks of the decision ExplanationOfBenefits it built also waited, sharing at most 2 seconds per exchange; from v0.63.0 it builds none.) At `structural` every check runs, a message whose structure is broken (a missing required element, an element the resource does not define, a value of the wrong JSON type or one that cannot be read, a CDS Hooks answer that cannot be read or lacks a required member, a request or answer the gateway cannot read, or a validator result the gateway cannot classify) is refused as at `strict`, and every other defect is recorded as at `observe`. Of FHIR profile issues, only invariants and the validator's recognized issues for a code outside its code list (licensed code systems included) are recorded. From v0.55.0 that includes a code system the validator does not know (`Terminology_TX_System_Unknown`, which it reports as an error only for a system in the HL7 FHIR namespace, a misspelled HL7 system URL included): an unknown code system is recorded and the message relayed when nothing else in it refuses at this level, where earlier releases refused it. From v1.18.0, a validator on HAPI FHIR 9.0 reports a code system it cannot check as one `UNKNOWN_CODESYSTEM` issue whose diagnostics say the code system is unknown and can't be validated, or that a value set could not be expanded because the code system could not be found; that issue is read the same way. An error-severity `UNKNOWN_CODESYSTEM` issue in any other wording, such as the validator's own `A definition for CodeSystem '…' could not be found`, refuses at this level, as it did before; a warning-severity one refuses at no level. Any other terminology issue refuses, and every other FHIR profile issue and every fatal issue refuses; an unreachable validator is recorded, and so is a regex check the validator could not run (`TYPE_SPECIFIC_CHECKS_DT_PRIMITIVE_REGEX_EXCEPTION`, which a validator gives when a regex overruns its time limit, or, from v1.2.0, `REGEX_MATCH_TIMED_OUT`, for a regex a profile sets), and, from v1.8.0, a profile the payload itself declares in `meta.profile` that the validator does not hold (`VALIDATION_VAL_PROFILE_UNKNOWN_NOT_POLICY` naming that element and quoting its profile is read so on its own; a `Validation_VAL_Profile_Unknown` quoting the same profile beside it is read with it; the finding names it in `unresolvedProfiles`), unless an issue that refuses at this level is beside it. Such a profile is no defect a no-match summary follows from: an entry's no-match summary (`BUNDLE_BUNDLE_ENTRY_MULTIPLE_PROFILES_NO_MATCH`, `Validation_VAL_Profile_NoMatch`) reads as it would without such a profile beside it, so one nothing else excuses still refuses at this level. Where the payload is read at several lines (a payer's answer at the candidate lines the check consults), such a profile is a check that could not run only when no line the check consulted holds it: one another of those lines holds (another IG line's own profile, say) was checked there, and the line that lacks it reads it as a structural issue. A known limit: the lines consulted are those the check reads the payload at (for a questionnaire package answer, its own name family's: 2.0 and 2.1, or 2.2), so a profile only a lane outside them holds reads as unchecked: carried, recorded at `observe`, never a pass. So does a profile only a lane that did not answer, or stopped without a verdict, would have held: that lane is an outage, recorded and carried at `observe` and `structural` and refused with `500` at `strict`, as any outage is. The observer's `validate.result` reports each lane alone, so where another line held the profile, the lane that lacks it says `validator unavailable` there while the check's finding reads it as structural. Each is a check that could not run, never a pass: at `observe` it is recorded the same way, and at `strict` it refuses with the gateway's own `500`, as an unreachable validator does; for a declared profile the refusal says `profile could not be checked: <profiles>`, naming them as the finding's `unresolvedProfiles` does, where an unreachable validator's says `validator unavailable`. A profile the gateway asks the validator for explicitly is not the payload's declaration, and a validator that does not hold it is a structural issue. Nor is a profile on a questionnaire response the gateway's own engine filled for its `/scenario` test routes (its managed `$populate` fill or its automatic fill, not a response your own `PROVIDER_DTR_POPULATE_URL` engine returned): every profile such a response declares, the line's DTR profile the gateway adds included, is the gateway's own and asked for at its DTR check, so a validator that does not hold one refuses it there as a structural issue. At `strict` a defect refuses the message, and the refusal names the rule and the issues it was based on; an unreachable validator refuses with `500`. From v1.12.0, at every level, `strict` included, a FHIR result whose every error is a code the validator could not check is a terminology gap, not a defect. That means a code in a code system the lane does not hold, X12 or any other, so it could neither check the code nor expand the value set bound there, or a slice-match consequence of one on the same entry. The message is carried, and the finding records verdict `unchecked` with `uncheckedCodeSystems` naming those code systems. A code the validator checked and did not find, and any other defect beside a gap, decides as before. From v1.12.0 a PAS 2.1 or 2.2 request Bundle checked against the line's `profile-pas-request-bundle`, whether it declares that profile or the check asks for it (the payer gateway's check of a carried request that declares none), is read per entry (an inquiry request Bundle is read whole), so it gets a verdict where the validator would stop without one (`HAPI-0389`) and the check would read `unavailable`. At PAS 2.1 and 2.2 the validator cannot read a request Bundle against that profile (it can stop without a verdict when the Claim matches its Claim profile with only information to report), so there your gateway reads it in one `$validate` call with no profile asked: the Bundle without the request Bundle profile, unversioned or at the line's version, in its `meta.profile`, and each Claim declaring, after whatever it declares, the line's version of each Claim profile it is read against (the Claim profiles its own `meta.profile` names; else `profile-claim-update` when it names a related Claim, `profile-claim` when it does not), so the validator holds each Claim, and the entries it points to, to their profiles in the Bundle; and the request Bundle profile's own constraints on the Bundle itself (an identifier, type `collection`, a timestamp, an entry, every entry's `fullUrl` and `resource` and none's `search`, `request` or `response`, one or two Claims and, at 2.2, the Claim first), which your gateway reads as the validator would. Only the copy sent to your validator is changed; the message itself is not. The observer's `validate.result` and `crd.embedded.validated` say `unchecked` for such a result, not `invalid`. A gateway at `observe` waits up to 10 seconds on stop for its queued checks, one step of its stop sequence, so give its container the 45-second stop timeout [DEPLOYMENT.md](DEPLOYMENT.md#stopping-the-gateway) gives (Docker's default is 10); a gateway stopped sooner loses the findings of the checks still queued. From v0.62.0, a payer's PAS `$submit` or amendment answer the gateway cannot read (`answer.shape`) is read by the graph rule of its IG line (PAS 2.0.1: every reference resolves, the request Claim's included; 2.1.0: only that `ClaimResponse.request` names the request Claim; 2.2.1: every reference resolves except one to the request Claim, which `request` must name), at the answer's candidate lines, in the order its FHIR profile is certified at, at the routed line and the lines the gateway has a validator lane for (a validator serving several lines judges an answer once, at the first of them): valid on any line is valid, and an answer read at a line after the first is recorded at that line. So a gateway with a 2.1 validator lane carries any PAS answer that names its request Claim, however incomplete for 2.0.1 or 2.2.1, and a rule only one line states (PAS 2.2.1's inquiry-answer rule that a ClaimResponse name its Claim or give a Data Absent Reason) refuses only where every candidate line carries it (gateway CHANGELOG.md, "A PAS answer is read at its IG line"). Network rules refuse at every level: authentication, authority (including a token presented with a request other than the one it was issued for), consent, the patient binding (each gateway identifies the member the request names by its own system), routing, replay, a repeated member name in any body, and a coverage eligibility batch of more requests than one exchange is recorded under (`413`, from v0.63.0). From v0.62.0 an answer whose frame states another contract line than its leg was routed at is relayed, and refused only under `REQUIRE_SHARED_LINE=true`. Any other value refuses to boot. |
+| `CONFORMANCE_TOLERATE_PEERS` | Optional, unset by default. From shn-gateway v1.0.0. The payers whose answers your gateway tolerates: payer identities as `<system>\|<value>` (the identity a member's Coverage names, which the exchange is routed by), comma-separated, for example `urn:oid:2.16.840.1.113883.6.300\|00001`. At `structural` or `strict`, a defect the FHIR profile check of a listed payer's DTR or PAS answer would refuse (an answer to a request your gateway sends, or to one it carries for your system through its Da Vinci ingress) is recorded instead and the answer carried; the finding is marked `tolerated: true`. Only that check is tolerated: the content rules on an answer (its IG line's answer graph, `answer.shape`, and its patient linkage, `patient.answer`) and the CDS Hooks answer check refuse as ever, as do network rules and the gateway's own edits; a check that could not run is never tolerated (`500` at `strict`). An answer from an exchange routed by several payer identities is tolerated only when every one is listed. Unset, or empty, tolerates no one: no payer, the network's reference payers included, is exempt by default. The list is logged at boot (`gateway: conformance tolerated peers=…`, `none` when unset); an entry without both parts, or listed twice, refuses to boot. At `none` and `observe` nothing is refused, so the list changes nothing. |
 
 If `FHIR_VALIDATE_URL` is not set (and discovery advertises none), the gateway exits
 with `refusing to run without per-message validation (FR-36)` at `observe`,
@@ -114,15 +114,13 @@ checks nothing, exactly as at `none` with a validator, and it exchanges as follo
 - It builds and answers at every line it declares, honors a request that states one
   of those lines, and resumes a pended prior authorization (amendment and inquiry) at
   the line it was pinned to.
-- It never translates a message between IG lines, since that needs the validator of
-  the line it translates to. A peer that shares no declared line with it is carried as
+- A peer that shares no declared line with it is carried as
   sent at this gateway's own line, and recorded; with `REQUIRE_SHARED_LINE=true` it is
   refused as `routing`. Reaching a peer at a line you do not declare also needs that
   line's validator, as at every level.
 - A validator you do configure is used as at any other level. A Compose default lane
   for a line you declare is qualified in the background instead of before traffic, and
-  the line is served meanwhile. A translation to a line whose validator you configured
-  but cannot reach is refused (`500`) at every level, `none` included.
+  the line is served meanwhile.
 
 `FHIR_VALIDATE_URL` is the **`2.0` contract line's** lane. If you declare a `2.1` or `2.2`
 line, each needs its own `$validate` endpoint — see
@@ -341,22 +339,29 @@ authorized grant); and client registration enforces `declared ⊆ authorized` be
 lands in the registrar (`UNIQUE(system,value)` globally). Only then does a provider's
 `FeedPayerRouter` route to it.
 
-**What a gateway declares at each start.** From shn-gateway v1.1.0, a gateway with a registrar
+**What a gateway declares at each start, and while it runs.** From shn-gateway v1.1.0, a gateway with a registrar
 declares the legs it compiles for its `ROLE` (`PUT /register/{id}/capabilities`, signed with its
 own key), so the network refuses a leg it does not take before anything reaches it. From v1.8.0
 a payer's gateway also declares the request frames it serves; a provider's declares none. From
 shn-gateway v1.12.0 a provider's gateway that takes the payer's attachment request
 (`PROVIDER_CDEX_TASK_URL` set) declares the request frames it serves plus `cdexloc` (see
 [The created Task's Location](#the-created-tasks-location-e-16-payer-and-provider)); that declared
-set replaces the one its registration carried. You set nothing for this. A failure is logged,
+set replaces the one its registration carried. From shn-gateway v1.18.0 every gateway also
+declares the token claims its SDK understands (`tokenClaims`), today `custodian`, and declares
+its capabilities again every 6 hours while it runs, each wait moved by up to a tenth either way
+so a fleet does not renew in step: before the network names a custodian in any token, it will
+treat a declared token claim that is not renewed as none. You set nothing for this. A failure is logged,
 `gateway: capability declaration not stored`, and the gateway keeps running and sends the
-declaration again until the registrar has it. A `409` is
-logged once and not resent: the registrar holds a declaration issued no earlier, which the next
-start declares over, or your holder was founded with the network and the network's registrar is
-older than the one that applies such a holder's declaration. If your holder was founded with the
+declaration again until the registrar has it or the next renewal is due, which starts over. A
+`409` is logged, `gateway: capability declaration not applied, declaring again at the next
+renewal`, and not resent before then: the registrar holds a declaration issued no earlier, or
+your holder was founded with the network and the network's registrar is older than the one that
+applies such a holder's declaration. Before v1.18.0 a gateway declared only at start, and a
+`409` waited for the next start. If your holder was founded with the
 network, a current registrar applies only the request frames your gateway declares; your legs and
 attachment limit stay those it was founded with.
-A `404` or `405` is logged once after four tries and then tried hourly in silence: your holder
+A `404` or `405` is logged after four tries and then tried hourly in silence (from v1.18.0, each
+renewal starts this over: a few lines every 6 hours): your holder
 is not registered, or the network's registrar is older than the declaration. Your gateway runs on
 as one that declared nothing, and declares once the registrar takes it, with no restart. The
 `capability-declaration` check on `GET /health` says where it stands.
@@ -478,8 +483,8 @@ network-facing feature.
 ## Access lines (always on)
 
 A gateway writes one line to its log for every call it answers on a Da Vinci
-ingress route (a call from your own system) or on one of module 1's origination
-routes, and for a leg it receives from the network, at every conformance level.
+ingress route (a call from your own system) or on one of the gateway's `/scenario`
+test routes that originates, and for a leg it receives from the network, at every conformance level.
 There is nothing to configure:
 
 `gateway: access: {"time":…,"correlationId":…,"direction":"ingress"|"inbound","route":…,"exchange":…,"outcome":…,"status":…,"latencyMs":…,…}`
@@ -493,7 +498,7 @@ There is nothing to configure:
   every other call, made with its route's own method.
 - `route` is the route the call arrived on: an ingress route (`crd`, `pas`,
   …), the network's own route for a leg from the network, or, for a call on one of
-  module 1's `/scenario` routes that originates (builds and sends a request of
+  the gateway's `/scenario` test routes that originates (builds and sends a request of
   the gateway's own), `scenario-*`, the route's path joined by `-`
   (`scenario-uc07-complete` for `POST /scenario/uc07/complete`), with
   `direction` `ingress`. The local `/scenario` routes (`uc06/cancel`,
@@ -532,7 +537,7 @@ There is nothing to configure:
   other rule.
 - From v1.7.0, a refusal this gateway makes of your own system's call before
   the request it refuses reaches the Hub also names its reason
-  (`refusal.reason`); on a module's origination route, an earlier leg of the
+  (`refusal.reason`); on a `/scenario` origination route, an earlier leg of the
   same call may have been sent. This
   covers refusals for authentication or scope, a body that reads two ways or
   in an unsupported coding, authority read from the body (no patient it can
@@ -557,8 +562,8 @@ There is nothing to configure:
     routes that read their body against it) is `routing`, the rule of every
     size refusal, with its reason. The DTR
     package route's refusal of a payer that has not declared framed DTR
-    operations (`502`) is `routing`, with its reason, as module 1's
-    origination records it. A member your system of record does not hold,
+    operations (`502`) is `routing`, with its reason, as the `/scenario`
+    test routes record it. A member your system of record does not hold,
     refused because you set `REQUIRE_KNOWN_MEMBERS=true`, is `conformance`
     on every route: a check you opted into, so it carries no reason.
 - From shn-gateway v1.12.0, on your payer system's read of its CDex Task at a provider's base,
@@ -824,8 +829,7 @@ There is nothing to configure:
   sent to the network; on a leg from the network, the request as forwarded to
   your system.
   - `ownership` is `relayed` (your system's, byte for byte), `edited` (yours,
-    with registered edits) or `authored` (the gateway's own, as a module
-    ingress client's request is). From v0.63.0 a request the gateway built and
+    with registered edits) or `authored` (the gateway's own). From v0.63.0 a request the gateway built and
     carried to the payer's PAS line through the registered transform is `edited`
     with its `builder` and `relayEdits` `["E-09"]`: the builder's message, then
     that edit. From v1.7.0 an `authored` request names in `relayEdits` a
@@ -928,7 +932,8 @@ There is nothing to configure:
   refused, never carried.
   Absent when empty. Evolving.
 - `answerHeadersNotCarried` (from v1.3.0) names each `ETag`, `Last-Modified` or
-  `Retry-After` of a participant's 2xx answer that was not carried, and, from v1.7.0, each
+  `Retry-After` of a participant's 2xx answer that was not carried (from v1.18.0, of its
+  non-`2xx` answer too), and, from v1.7.0, each
   `operationBase` or `operationAddressTags` a payer's gateway states on a DTR answer that was not
   carried (see
   [Adaptive questionnaire addresses](#adaptive-questionnaire-addresses-the-payers-tags-and-the-restore-payer)),
@@ -943,7 +948,11 @@ There is nothing to configure:
   would leave less than the 64 KiB its authorization takes under the network's limit, so
   it is sealed without its headers before that is minted) or `ETag:decoded-from-gzip` (a strong `ETag` on an answer the transport
   decoded from gzip). The answer goes through without it. A value that is merely odd, such
-  as an unquoted `ETag`, is carried as sent. Absent when empty. Evolving.
+  as an unquoted `ETag`, is carried as sent. Absent when empty. Evolving. `ETag`,
+  `Last-Modified` and `Retry-After` are the only headers of a participant's own answer the
+  network carries. A `WWW-Authenticate` challenge on its `401` or `403` never is: that answer is
+  about its gateway's own credential to its system, not the requester's, and the challenge names
+  an address inside its system. The network authenticates the requester itself.
 - `involvedSummaryNotSent` (from shn-gateway v1.17.0; the exchange record's
   `InvolvedSummaryNotSent`), on a network whose discovery descriptor lists both `involved` and
   `involved-summary` in `hubAccepts`, says why your gateway sent no signed summary of an
@@ -1016,14 +1025,16 @@ With `METRICS_SERVICE` set, or an OpenTelemetry exporter on, the gateway also re
 shared state and the patients a leg leaves out:
 
 - `StoreError` (`store`): one count per failure of the shared-state store, by store
-  (`exchange`, `replay`, `ingresskey`, `pended` or, from v1.17.0, `cdex-request`). It is how a database outage shows:
+  (`exchange`, `replay`, `ingresskey`, `pended`, from v1.17.0 `cdex-request`, or from v1.18.0 `dtr-issuer`). It is how a database outage shows:
   a `replay` or `ingresskey` failure on a request is answered `503`, and a failed
   background reload of the ingress key is counted as `ingresskey` too, though it answers
   nothing. An `exchange`, `pended` or `cdex-request` failure leaves the request itself unaffected, and only
   the record is skipped (for `pended`, the payer's answer still reaches the requester; for
   `cdex-request`, a submission is identified as one with no record of its request),
   apart from `POST /scenario/reset`, which answers `503` when it cannot clear the exchange
-  records.
+  records. A `dtr-issuer` failure leaves a package answer unaffected (the issuer is not
+  recorded); a plain DTR round that needs the record is answered `503` (see "Adaptive
+  questionnaire rounds").
 - `StorePool` (`stat`), with `SHN_STORE_DATABASE_URL` set, every 30 seconds: the store's
   connection pool, `TotalConns` (open), `AcquiredConns` (in use) and `IdleConns` (open and
   free), and `EmptyAcquireCount`, the acquires since start that waited for a connection.
@@ -1270,7 +1281,7 @@ demand. This is an operator diagnostic only: a failing probe never affects
 | Env var | Description |
 |---|---|
 | `CHECKS_TOKEN` | Bearer token that gates `GET`/`POST /internal/checks`. When set, a request must present `Authorization: Bearer <token>` exactly, or it gets `401`. When unset (the default), the endpoint instead accepts only requests that reach it directly from the gateway's own host (loopback), returning `403` for anything else — **note that behind any reverse proxy or load balancer, the connecting address the gateway sees is the proxy's, not the original caller's**, so leaving `CHECKS_TOKEN` unset behind a proxy means only that proxy's own host can reach it, not any external caller. Set a token to allow probing from off-host operator tooling. |
-| `SHN_VERSION` | Overrides the version string `GET /health` reports as `version`. Unset, it reports the build's own version (below). SHN's own hosted deployments may set it; a partner's gateway need not. When it differs from the build's version, the boot line names both. |
+| `SHN_VERSION` | Overrides the version string `GET /health` reports as `version`. Unset, it reports the build's own version (below). SHN's own test deployments may set it; a partner's gateway need not. When it differs from the build's version, the boot line names both. |
 
 **The build's own version.** Each gateway binary knows its version, and logs it at boot
 (`gateway: build version v1.0.0 (stamp)`). A released image is stamped with its release tag
@@ -1445,7 +1456,7 @@ credential is read anonymously, as the gateway calls it, and carries no
 
 From v1.0.0 every gateway answers `GET /internal/stats` with a summary of the
 exchanges it answered: per direction and exchange kind, how many there were, by outcome,
-and their latency at P50, P95 and P99. A call on one of module 1's origination routes
+and their latency at P50, P95 and P99. A call on one of the gateway's `/scenario` test routes that originates
 counts with its outcome but adds no latency, as it adds none to `ExchangeLatency` and
 `ExchangeStageLatency`: it is a flow of legs, not one exchange's answer. It is always on, with no setting, and does not
 depend on the CloudWatch or OpenTelemetry metrics above. It carries no payload, no peer's
@@ -1555,7 +1566,7 @@ See [INTEGRATION.md](INTEGRATION.md) for how these fit together.
 
 | Env var | Description |
 |---|---|
-| `ORIGINATION_PROFILE` | provider. Set to `provider-data` to originate every prior-auth UC off your seeded FHIR system of record and drive real payer verdicts — the config-only provider lane, no custom code. `demo` originates the shipped demo order set instead. Both lanes answer a REAL payer's questionnaire, so both require `PROVIDER_DTR_POPULATE_URL` (the operated `$populate` endpoint, validated at boot). Setting either is your declaration that your system cannot speak Da Vinci itself, so the gateway runs module 1, the `/scenario/*` origination API, for it. Unset, module 1 is off: the gateway serves its Da Vinci ingress and relays, mounts no `/scenario` route (each answers `404`), and needs no module 1 setting; `SCENARIO_CALLERS_FILE` then refuses to boot, and a set `NPI`, `PROVIDER_DTR_NATIVE`, `PROVIDER_DTR_POPULATE_URL` or `PROVIDER_DTR_POPULATE_TOKEN_URL` is unused and named in a boot warning, though still checked at boot (an invalid `NPI`, or an incomplete `PROVIDER_DTR_*` group, refuses boot). Before shn-gateway v1.0.0, unset meant `demo`. From shn-gateway v0.57.0 any other value refuses to boot, on every role, with an error naming the accepted values; that includes `demo` or `provider-data` in another case or with surrounding whitespace, since the value is matched exactly. Earlier releases accepted an unknown value and built the requests the gateway originates on no known lane. From shn-gateway v1.17.0, a record your QuestionnaireResponse names in a DTR `qr-context` beside the exchange's own order and Coverage is read from your system of record and carried on `provider-data`, and refused before the payer on `demo`, which reads no orders ([STABILITY.md](../STABILITY.md), "The records a QuestionnaireResponse's contexts name"). |
+| `ORIGINATION_PROFILE` | provider. Set to `provider-data` to originate every prior-auth UC off your seeded FHIR system of record and drive real payer verdicts — the config-only provider lane, no custom code. `demo` originates the shipped demo order set instead. Both lanes answer a REAL payer's questionnaire, so both require `PROVIDER_DTR_POPULATE_URL` (the operated `$populate` endpoint, validated at boot). Setting either turns on the gateway's `/scenario/*` test routes, its origination API: a test and onboarding tool. Unset, they are off: the gateway serves its Da Vinci ingress and relays, mounts no `/scenario` route (each answers `404`), and needs none of their settings; `SCENARIO_CALLERS_FILE` then refuses to boot, and a set `NPI`, `PROVIDER_DTR_NATIVE`, `PROVIDER_DTR_POPULATE_URL` or `PROVIDER_DTR_POPULATE_TOKEN_URL` is unused and named in a boot warning, though still checked at boot (an invalid `NPI`, or an incomplete `PROVIDER_DTR_*` group, refuses boot). Before shn-gateway v1.0.0, unset meant `demo`. From shn-gateway v0.57.0 any other value refuses to boot, on every role, with an error naming the accepted values; that includes `demo` or `provider-data` in another case or with surrounding whitespace, since the value is matched exactly. Earlier releases accepted an unknown value and built the requests the gateway originates on no known lane. From shn-gateway v1.17.0, a record your QuestionnaireResponse names in a DTR `qr-context` beside the exchange's own order and Coverage is read from your system of record and carried on `provider-data`, and refused before the payer on `demo`, which reads no orders ([STABILITY.md](../STABILITY.md), "The records a QuestionnaireResponse's contexts name"). |
 | `FHIR_DATA_URL` | FHIR R4 base URL for your system of record. **Required on every role but a native-forward payer.** The gateway reads its members, coverage and clinical facts from your own FHIR server; there is no built-in persona stub any more, so an unset value is a boot error naming this variable. From shn-gateway v0.58.0 (earlier releases refuse to boot without it on every role), a payer whose own system answers every exchange (`PAYER_DAVINCI_BASE_URL`, below) may leave it unset: its gateway then keeps no system of record. It binds each member from the request that names it, exactly as it binds a member a system of record does not hold (see [Members your system of record does not hold](#members-your-system-of-record-does-not-hold-every-role)), and answers coverage eligibility only through `PAYER_ELIGIBILITY_URL`: without that endpoint, an eligibility request is answered `501` "coverage eligibility is not offered by this payer". It logs `gateway: no system of record (FHIR_DATA_URL unset)` at boot. `REQUIRE_KNOWN_MEMBERS=true` needs a system of record, and refuses to boot without one. |
 | `FHIR_TOKEN_URL` | SMART Backend Services token endpoint, if your FHIR server requires authenticated access. Requires the client credential block below. |
 | `FHIR_CLIENT_ID` | SMART client id. |
@@ -1564,7 +1575,7 @@ See [INTEGRATION.md](INTEGRATION.md) for how these fit together.
 | `FHIR_CLIENT_SCOPE` | Requested scope. Default `system/*.read` — must be a scope your server grants this client. |
 | `FHIR_CLIENT_KID` | Key id for the client assertion JWK, if your server requires it. |
 | `FHIR_CLIENT_SECRET` | OAuth2 client secret for the `client_secret_post` `client_credentials` grant — for authorization servers that cannot issue asymmetric credentials. The value is the secret **itself, not a path** (unlike `FHIR_CLIENT_KEY`). Mutually exclusive with `FHIR_CLIENT_KEY`/`_ALG`/`_KID`; prefer `private_key_jwt` when your server supports it. |
-| `SHN_STORE_DATABASE_URL` | Postgres DSN for durable claim-state storage **and the shared replica state: ingress signing key (where the Da Vinci ingress is enabled), one-time-use records, exchange correlation**. Omit for in-memory (non-durable across restarts; single instance only — see [DEPLOYMENT.md](DEPLOYMENT.md), "Running more than one replica"). **The database behind this DSN holds the ingress bearer signing key in the clear, so the role in the DSN is the signing authority for this holder's ingress bearers** — protect both as you would a private key file; see [DEPLOYMENT.md](DEPLOYMENT.md), "The signing key's trust boundary". |
+| `SHN_STORE_DATABASE_URL` | Postgres DSN for durable claim-state storage (with, from shn-gateway v1.18.0, the DTR issuer record: see "Adaptive questionnaire rounds") **and the shared replica state: ingress signing key (where the Da Vinci ingress is enabled), one-time-use records, exchange correlation**. Omit for in-memory (non-durable across restarts; single instance only — see [DEPLOYMENT.md](DEPLOYMENT.md), "Running more than one replica"). **The database behind this DSN holds the ingress bearer signing key in the clear, so the role in the DSN is the signing authority for this holder's ingress bearers** — protect both as you would a private key file; see [DEPLOYMENT.md](DEPLOYMENT.md), "The signing key's trust boundary". |
 | `SHN_STORE_MAX_CONNS` | Maximum connections in the shared-state pool (default `8`; a `MinConns` floor of 2 is kept warm). Four consumers share this one pool — claim state, one-time-use records, ingress signing key, exchange correlation — and an exchange append holds a connection for its transaction, so the default is sized for concurrency rather than for the host's CPU count. Size it against your database's connection limit divided by the number of gateways sharing the DSN: the fleet's ceiling is this value multiplied by that count, and it has to stay under the limit. Count replicas, not deployments: the draw is replicas × gateways sharing the DSN × this value, and that product is what has to stay under the limit (each replica also holds the warm floor open whether or not it is serving). Overrides any `pool_max_conns` in the DSN. Must be an integer in `[1, 2147483647]` (the pool field's own width); anything else is a boot error naming the variable. |
 | `EXCHANGE_TTL` | Lifetime of an exchange correlation record as a Go duration (default `168h`). Applies to exchanges begun after the change — existing records keep the expiry they were written with. Must be positive; an unparsable or non-positive value is a boot error naming the variable. |
 
@@ -1778,8 +1789,8 @@ this gateway did not mint answers `404` and says nothing further.
   one that decides in hours or days, keep the continuation and continue it when you
   are ready.
 - **`/scenario/*` is a local operator surface and is never publicly routed.** The
-  public ingress and the hosted door admit the participant's own
-  `POST /Claim/$inquire` and refuse everything under `/scenario/`. Do not give that
+  public ingress admits the participant's own
+  `POST /Claim/$inquire` and refuses everything under `/scenario/`. Do not give that
   surface a public host.
 - **`/scenario/*` authenticates its caller when `SCENARIO_CALLERS_FILE` names them
   (provider, new in v0.63.0).** The file is a JSON array of the callers the routes
@@ -2011,8 +2022,11 @@ gateway answers with your Task fulfilled with the records) is relayed exactly.
   facility's gateway then checks consent again, with its own backstop, and that the patient it
   is asked about is the consented one; its refusal is relayed exactly.
 - **What the network guarantees.** Consent is enforced where the disclosure is made: the
-  facility's gateway checks it with its own backstop, binds the queried patient to the
-  consented one, and builds the answer it serves from its system of record from that patient's
+  facility's gateway checks it with its own backstop (the Global Person Consent service
+  answers that check only for a holder registered as a facility, under the signing key the
+  registry holds for it, and only about the facility's own records: the check's custodian is
+  the facility's own holder id, which the gateway's backstop always sends), binds the queried
+  patient to the consented one, and builds the answer it serves from its system of record from that patient's
   records alone, at every level. The network does not guarantee that a facility's own system,
   answering through its gateway, discloses records about one patient only.
 - **The facility's answer** is relayed exactly. One that repeats a member name is refused `502`
@@ -2103,8 +2117,11 @@ as one `referenced` parameter (a Patient about another patient is refused with 5
 level; one your system cannot supply is refused at `strict` and left out below it). The request is sent to the payer's gateway naming the operation, which a payer
 gateway accepts only when it declares the framed-operation capability (`v1op`); a payer that
 does not is refused before anything is sent with 502 `payer gateway does not support framed
-DTR operations (upgrade required)`. The payer's answer is returned to your EHR exactly, with
-one exception from v0.62.0: when `SHN_CONTRACT_VERSIONS` declares exactly one DTR line and
+DTR operations (upgrade required)`. The payer's answer is returned to your EHR exactly. Your
+gateway does not translate between IG lines, so it never renames the answer. The one exception
+below is made from v0.62.0, and from v0.63.0 only by a gateway SHN sets to translate for its own
+testing (`TRANSLATE_IG_LINES`; not offered to participants): when `SHN_CONTRACT_VERSIONS`
+declares exactly one DTR line and
 the payer answers in the other DTR line's parameter names, the gateway renames them to your
 line's (registered edit E-08): `PackageBundle` (DTR 2.0.1 and 2.1.0) and `packagebundle`
 (2.2.0) for the package, and toward 2.2.0, `operationOutcome` to `outcome`, and carries
@@ -2177,9 +2194,8 @@ base that names no registered payer is refused `404` with an OperationOutcome, r
 before it: the caller's authentication (`401`, or `503` when your gateway cannot check it) and,
 from v1.16.0, the route's own scope (`403 insufficient_scope`, see "Each route's own scope"), the
 body's size, coding and reading (`413` over the network's limit, `415`, `400`), and the
-`SHN-Builder` header and the builder it names (your own system must not send one; a module
-client must, once, naming a builder of its module for the request's leg, see "Naming the
-builder"); the request's content is not otherwise checked, but for a `$submit`'s Claim, read
+`SHN-Builder` header (your own system must not send one, see "A module ingress client"); the
+request's content is not otherwise checked, but for a `$submit`'s Claim, read
 only to tell a submission from an amendment. `CONFORMANCE_TOLERATE_PEERS` applies to the
 base's payer, whose answer it is: by the payer identifier the Coverage names when it names the
 base's payer, and otherwise by the payer identifiers the base's payer registered. The base has
@@ -2327,8 +2343,8 @@ payer was asked): the payer gateway keys each authorization by its patient as we
 | `PROVIDER_DAVINCI_INGRESS` | Set to `1` to mount the ingress on the provider gateway. |
 | `PROVIDER_DAVINCI_INGRESS_BASE_URL` | The gateway's public base URL — the SMART audience the gateway pins and the token endpoint it advertises, and the base of its documentation return paths (`/cdex/payer/<payer>`) and, from v1.15.0, of its payers' PAS bases (`/pas/payer/<payer>`). **Required** when the ingress is enabled. From v1.1.0 it must be an absolute `http` or `https` URL with a host, no `?` or `#` and no user information, or the gateway refuses to start. |
 | `PROVIDER_PAS_SUBSCRIPTION` | From v1.16.0: set to `1` to take a payer's notifications of your system's Subscriptions to the PAS topic, delivered to the endpoint your system wrote, and to serve your system's Subscription to that topic at each payer's PAS base on the gateway ([below](#take-a-payers-pas-notifications-provider-optional)). `1` or `true` sets it; `0`, `false` or no value leaves it unset; any other value, spaces included, refuses to start (`gateway: PROVIDER_PAS_SUBSCRIPTION must be 1 or true to set it, or 0, false or empty to leave it unset, got "<value>"`). It requires `PROVIDER_DAVINCI_INGRESS` and `PROVIDER_DAVINCI_INGRESS_BASE_URL`, under which a notified decision's documentation return path is written; without either the gateway refuses to start (`gateway: PROVIDER_PAS_SUBSCRIPTION set requires PROVIDER_DAVINCI_INGRESS and PROVIDER_DAVINCI_INGRESS_BASE_URL: …`), as with `PROVIDER_CDEX_TASK_URL`. A payer gateway refuses to start with it set to `1` or `true` (`gateway: PROVIDER_PAS_SUBSCRIPTION is provider-only (role="payer")…`). Optional. |
-| `INGRESS_CLIENTS_FILE` | Path to a JSON array of registered inbound clients: `[{"client_id":"…","alg":"ES384","public_key_pem":"-----BEGIN PUBLIC KEY-----…","scopes":["system/Davinci.write"]}]`. **Required** (≥1 client) when the ingress is enabled. From v0.63.0 an entry may add `"module": "on-behalf"` to register that client as a module ingress client ([below](#a-module-ingress-client)); an unknown module, or a `builders` key on any entry, refuses to boot, and from v1.16.0 so does a module client registered for a `Subscription` scope. |
-| `CDS_FHIR_SERVER_READ` | `private`, `public` or `off`; unset means `private`. How the gateway reads, to choose the payer, through a CDS Hooks request's own `fhirServer`: the Coverage when the request carries none and your system of record does not hold the member (from v0.61.0 what that read routed by is carried as the request's `prefetch.coverage`; see [Reading the coverage through `fhirServer`](#reading-the-coverage-through-fhirserver)), and the payor Organization a coverage your EHR sent names by reference alone when the request does not resolve it, for any member, unless the request's `fhirServer` is your system of record's own FHIR base and your system resolves it (see [CDS Hooks prefetch](#cds-hooks-prefetch)). `private` (the default) reads an `https` server in your own network or on the internet, never a loopback, link-local, metadata or reserved address; `public` reads only an `https` server on port 443 at a public address; `off` never calls `fhirServer`, and carries nothing. Any other value refuses to boot, and so does a value other than `off` set without `PROVIDER_DAVINCI_INGRESS` (unset needs no ingress). A gateway SHN hosts runs `public`, or `off` if you set it (see the section). |
+| `INGRESS_CLIENTS_FILE` | Path to a JSON array of registered inbound clients: `[{"client_id":"…","alg":"ES384","public_key_pem":"-----BEGIN PUBLIC KEY-----…","scopes":["system/Davinci.write"]}]`. **Required** (≥1 client) when the ingress is enabled. An entry's `"module": "on-behalf"` marker is not offered to participants; it is for SHN's own test use only ([below](#a-module-ingress-client)). An unknown module, or a `builders` key on any entry, refuses to boot. |
+| `CDS_FHIR_SERVER_READ` | `private`, `public` or `off`; unset means `private`. How the gateway reads, to choose the payer, through a CDS Hooks request's own `fhirServer`: the Coverage when the request carries none and your system of record does not hold the member (from v0.61.0 what that read routed by is carried as the request's `prefetch.coverage`; see [Reading the coverage through `fhirServer`](#reading-the-coverage-through-fhirserver)), and the payor Organization a coverage your EHR sent names by reference alone when the request does not resolve it, for any member, unless the request's `fhirServer` is your system of record's own FHIR base and your system resolves it (see [CDS Hooks prefetch](#cds-hooks-prefetch)). `private` (the default) reads an `https` server in your own network or on the internet, never a loopback, link-local, metadata or reserved address; `public` reads only an `https` server on port 443 at a public address; `off` never calls `fhirServer`, and carries nothing. Any other value refuses to boot, and so does a value other than `off` set without `PROVIDER_DAVINCI_INGRESS` (unset needs no ingress). |
 | `ENRICH_NATIVE_REQUESTS` | `true` or `false`; unset means `false`. By default a Da Vinci request your EHR sends is carried as sent (apart from the CDS Hooks callback, which is always removed, and, from v0.61.0, the coverage read through that callback's `fhirServer` to route by, which is then carried): nothing else is added to it. Set `true` to have the gateway add what a request leaves out, read from your own system of record: each advertised CDS Hooks prefetch value (see [CDS Hooks prefetch](#cds-hooks-prefetch)), and the patient's Coverage and Patient on a `$questionnaire-package` request that carries none. Either way, a coverage a request leaves out is read from your system of record to choose the payer (or, unless `CDS_FHIR_SERVER_READ=off`, through the request's own `fhirServer` for a member that system does not hold). Requests the gateway builds itself (`ORIGINATION_PROFILE`) are not affected. Any other value refuses to boot. |
 
 Enabling the ingress without a base URL or at least one valid registered client is a
@@ -2422,42 +2438,13 @@ of your own clients registers, and never a wildcard.
 
 ### A module ingress client
 
-From v0.63.0. A module ingress client builds Da Vinci requests on your behalf: it plays the Da
-Vinci system your own system cannot be, and sends its requests to this ingress as your EHR does.
-Its requests are the gateway's own messages, not your system's, so the gateway treats them
-differently:
+The `"module": "on-behalf"` marker in `INGRESS_CLIENTS_FILE` and the `SHN-Builder` header it
+goes with are not offered to participants; they are for SHN's own test use only.
 
-- **Registering it.** Mark one of your registered clients with `"module": "on-behalf"` in
-  `INGRESS_CLIENTS_FILE`. `on-behalf` is the only module this build has. The builders such a
-  client may name are the module's: `sdk-crd-request`, `sdk-dtr-package`, `sdk-pas-submit`,
-  `sdk-pas-update`, `sdk-pas-inquiry`, `sdk-eligibility` and `sdk-federated-query`. They are not
-  configurable, and an entry that lists `builders` refuses to boot. From v1.16.0 a module client
-  registers no `Subscription` scope, in any spelling or case: no module builds a Subscription
-  interaction, so every Subscription route refuses its requests and the scope could be granted
-  for nothing. Your gateway refuses to start with one (`ingress auth: registration "<id>": module
-  "on-behalf" is registered for "<scope>", a Subscription scope, but no module builds a
-  Subscription interaction, so no route takes it from this client: remove the scope`). A
-  wildcard scope (`system/*.…`) is kept, since it permits the module's own routes too.
-- **Naming the builder.** Each request names its builder in the `SHN-Builder` header, the one
-  that builds that leg's request (for example `sdk-pas-submit` on `POST /Claim/$submit`).
-- **How it is sent.** The gateway sends the module's bytes exactly as built. It makes none of the
-  edits it makes to your system's requests (removing a CDS Hooks callback, filling prefetch or a
-  questionnaire request's coverage or patient), so the module builds each request whole. The
-  exchange record names it `ownership: authored` with its `builder`.
-- **What is refused.** The gateway refuses, `422`, at every conformance level and before any leg
-  is sent:
-  - a request from your own system (a client not marked as a module) that sends `SHN-Builder`:
-    a native client must not send it;
-  - a module client's request that names no builder;
-  - a module client's request that repeats `SHN-Builder`;
-  - a builder that is not the module's, or that does not build this leg's request;
-  - a module request the gateway would have to edit (a CDS Hooks request that carries
-    `fhirServer` or `fhirAuthorization` is refused before anything is read through it).
-
-  Each is recorded as a `fidelity` refusal: the gateway does not seal a message as its own by a
-  builder it cannot vouch for, or pass one off as your system's.
-- **Authentication.** The header is honoured only from the client the gateway authenticated, by
-  its own token or its direct bearer, never from anything else the request states.
+One rule applies to every gateway. From v0.63.0 a request from your own system (a client not
+marked as a module) that sends `SHN-Builder` is refused `422`, at every conformance level and
+before any leg is sent, and recorded as a `fidelity` refusal: a native client must not send it,
+and the gateway does not pass a message off as your system's.
 
 ### CDS Hooks prefetch
 
@@ -2830,7 +2817,7 @@ nothing is read or carried:
 | Value | What the gateway reads |
 |---|---|
 | `private` (the default; unset is the same) | An `https` server in your own network or on the internet: on any port at a private address (RFC 1918, IPv6 unique-local, carrier-grade NAT and the like), on port 443 at a public one. Never an address no mode reads: loopback, link-local (the cloud metadata and credential endpoints `169.254.169.254` and `169.254.170.2` included), `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`, `100.100.100.200`, unspecified, multicast, broadcast, `0.0.0.0/8`, `240.0.0.0/4`, `::/96`, a zoned address, or a NAT64 or 6to4 address embedding any of these. |
-| `public` | Only an `https` server on port 443 at a public address: never a private, carrier-grade NAT, documentation or benchmarking address, nor any of the above. For a gateway whose own network is not its participant's: every gateway SHN hosts or runs uses it. |
+| `public` | Only an `https` server on port 443 at a public address: never a private, carrier-grade NAT, documentation or benchmarking address, nor any of the above. For a gateway whose own network is not its participant's: every gateway SHN runs uses it. |
 | `off` | Nothing: the gateway never calls `fhirServer`, carries nothing, and such a request is refused `412 no coverage to route by: send prefetch.coverage (this gateway's records name no patient for this member, and it does not read fhirServer)`. |
 
 Any other value refuses to boot, and so does `private` or `public` set without
@@ -2841,10 +2828,7 @@ patient for this member)`; with it `off`, every such request is refused `412 no 
 prefetch.coverage (this gateway's records name no patient for this member, and it does not read
 fhirServer)`.
 
-**A gateway SHN hosts.** A hosted gateway's own network is SHN's, not yours, so SHN sets
-`CDS_FHIR_SERVER_READ=public` on every hosted provider tenant with the ingress on. You may set
-the tenant's key to `off`, never to `private`. Gateway releases before v0.60.0 ignore the key and
-never read `fhirServer`.
+Gateway releases before v0.60.0 ignore the key and never read `fhirServer`.
 
 - **A Coverage search, to route by.** `GET {fhirServer}/Coverage?patient={context.patientId}`
   (no status filter, and no `_include`: CDS Hooks does not ask a client to support it; one page) with
@@ -2911,8 +2895,9 @@ never read `fhirServer`.
 - **Checked in every mode.** An `https` base URL with no query, fragment or credentials, and
   a port from 1 to 65535 when it names one; the mode's address rules applied to an address
   literal, to every address the host resolves to, and again to the address the connection is
-  made to, which is only one that was checked. At most two reads a request. Redirects are never
-  followed, no proxy is used, TLS (1.2 or later) is verified against the system's trusted
+  made to, which is only one that was checked. At most six reads a request (the Coverage search
+  and up to five Organization reads; before v1.9.0, two). Redirects are never followed, no
+  proxy is used, TLS (1.2 or later) is verified against the system's trusted
   certificate authorities. An EHR server whose certificate a private CA signs is trusted by
   adding that CA to them: on Linux (the gateway's image), its certificate in a directory named
   in `SSL_CERT_DIR` beside the system's own, for example
@@ -2922,7 +2907,7 @@ never read `fhirServer`.
   system's trust store.
   Every TLS connection the gateway makes then trusts it, and verification cannot be turned
   off. Each connection has 2 s to
-  connect and 2 s for TLS, both reads share one 4 s budget, and each answer may be at most
+  connect and 2 s for TLS, a request's reads share one 4 s budget, and each answer may be at most
   512 KiB, with its headers at most 64 KiB (an answer whose headers are larger reads as not
   reached). Each read asks for `application/fhir+json` and accepts an answer whose
   `Content-Type` is `application/fhir+json` or `application/json` (parameters such as
@@ -3024,13 +3009,7 @@ signed capability declaration lists the leg, it serves the route the Hub deliver
 gateways list your gateway's base. Without it, your gateway does not declare the leg or serve
 the route the Hub delivers it on, so the Hub refuses a payer's Task to it `422` (`the recipient
 does not take …`), recorded as refused by the Hub on `routing`, and payers' listings of
-providers leave it out. A hosted provider tenant takes it the same way on SHN Cloud, with the
-same settings, authenticating with a client secret or with a key SHN Cloud mints for it
-(`PROVIDER_CDEX_CLIENT_ALG`). Unless you set `PROVIDER_CDEX_CLIENT_KID`, an `ES384` or `RS384`
-key's id is its RFC 7638 thumbprint and an `RS256` key has none, as the tenant's JWKS, published
-by SHN Cloud, states; for a UDAP registration (`RS256`), SHN Cloud also publishes a certificate
-over the key, for your registration only: the gateway's client assertion does not carry it. Its
-hosted edge then serves that route to it. A provider the network's provisioning registers itself
+providers leave it out. A provider the network's provisioning registers itself
 (a founding holder) cannot take the leg yet, whatever it sets: the registrar does not apply the
 legs it declares.
 
@@ -3040,7 +3019,12 @@ The forward names the payer the network authenticated, outside the
 body: `X-SHN-Requester: <payer participant id>; identifiers="<system>|<value> …"`, the payer
 identities the network's registry attests for that payer, space-separated (the `identifiers`
 part is left out when it attests none). Your gateway sets it on the forward alone and never reads
-one from a caller. A Task whose `requester` identifier is not one of those identities, or
+one from a caller. From v1.18.0, when the network cannot state the payer, nothing is sent to your
+system, on the Task create, the payer's read of its Task and its Subscription interactions alike:
+a payer whose registry entry your gateway does not hold when the leg opens is answered `500`,
+your gateway's own fault, and one your gateway's registry holds in a role other than a payer's
+is refused `403` on `authority`, at every conformance level (the table below). Before v1.18.0
+each was carried, with a header naming the payer and no identifiers. A Task whose `requester` identifier is not one of those identities, or
 cannot be read, is carried, and noted as the observer event `cdex.requester-differs`, which
 carries no identifier; it is never refused. A Task naming its requester by a reference alone
 is carried with no event.
@@ -3051,6 +3035,8 @@ conformance level, and answers the payer with the refusal:
 | Answer | When |
 |---|---|
 | `400 the Task can be read two ways: it repeats a member name, or names one in another case` | The body repeats a member name, or names one in another case (`integrity`). |
+| `403 the request's sender is not registered in a role that sends this request; nothing was sent` | From v1.18.0: your gateway's registry holds the sender in a role other than a payer's (the leg's `authority`), reached only where it and the network's Authorization Framework disagree. |
+| `500 the gateway cannot name the request's sender to its participant's system: the sender left its registry after the request reached it; nothing was sent` | From v1.18.0: the payer left your gateway's registry after the request reached it, your gateway's own fault. |
 | `403 not a CDex Task Attachment Request: the body is not a Task this leg carries` | The body is not JSON, or not a Task (the leg's `authority`). |
 | `403 the Task's code is not one this leg carries: …` | `Task.code` holds neither a `PASTempCodes#attachment-request-code` nor a `PASTempCodes#attachment-request-questionnaire` coding, a CDex data request among them (the leg's `authority`). |
 | `422 cannot bind the request to a patient: Task.for names no one member number (an identifier typed v2-0203#MB)` | `Task.for`, on the reference or on the Patient it contains, names no member number, or two that differ (the leg's `authority`). |
@@ -3141,8 +3127,7 @@ query, no fragment and no `.` or `..` segment. Your gateway refuses to start oth
 Without the read scope, `PROVIDER_CDEX_TASK_URL` is taken in any shape, as before. A gateway
 that does not take the read answers a payer's read that reaches it
 `422 this provider takes no payer's read of its Task: its gateway reads no Task of its own system for payers`
-(`routing`, at every conformance level); the Hub routes none to it. A hosted provider tenant
-takes the read the same way on SHN Cloud, from v1.12.0, with the same rule on its Task endpoint.
+(`routing`, at every conformance level); the Hub routes none to it.
 
 **What reaches your system.** A `GET` of `PROVIDER_CDEX_TASK_URL` + `/{id}`, or
 `/{id}/_history/{vid}`, with the payer's query exactly as it sent it, a raw `|` and escapes such
@@ -3256,8 +3241,7 @@ under `PROVIDER_DAVINCI_INGRESS_BASE_URL`. Your gateway refuses to start otherwi
 A gateway that does not take the leg answers one that reaches it `422 this provider takes no
 payer's Subscription to its Tasks' changes: its gateway reaches no Subscription endpoint of its
 own system for payers` (`routing`); the Hub routes none to it, refusing the payer `422 the
-recipient does not take …`. A hosted provider tenant takes the leg the same way on SHN Cloud,
-from v1.13.0, with the same rules. Your authorization server must let the client create, read,
+recipient does not take …`. Your authorization server must let the client create, read,
 update, delete and search Subscriptions with the scope you name, and your system must serve the
 HRex Task topic, with REST-hook delivery on, for the Subscription to deliver anything.
 
@@ -3331,10 +3315,19 @@ carried.
   any case), is refused `403`, recorded on `authority`, before anything is sent.
 
 - **A create, or an update of an id you do not hold,** is held to the shape the network carries:
-  a topic Subscription (its `meta.profile` names the Backport Subscription profile) on the HRex
-  Task topic, a `rest-hook` channel with payload `application/fhir+json` and content `id-only`,
+  a Subscription whose `criteria` is the HRex Task topic's canonical (from v1.18.0 its
+  `meta.profile` is not read: one naming another profile, or none, is carried as sent; before,
+  it had to name the Backport Subscription profile), a `rest-hook` channel with payload
+  `application/fhir+json` where it states one (from v1.18.0 a payload value left out is
+  carried when `_payload` states the content; a channel stating no payload and no content is
+  refused, since its notifications would carry no body, which the notification leg cannot bind
+  to a subject) and content `id-only`, no Backport channel-type extension on `channel.type` (it
+  names a channel other than `rest-hook`, which would deliver around your gateway's
+  notification address),
   no extension but the Backport IG's filter-criteria, payload-content, heartbeat-period, timeout
-  and max-count, and no `modifierExtension`. Its filter names exactly one
+  and max-count, and no `modifierExtension`. Any other extension is refused `403` because the
+  network cannot tell whether an extension it does not know widens what your system sends, or
+  to whom. Its filter names exactly one
   `requester:identifier`, every value of it a payer identifier the network attests for that
   payer, each written `system|value` and matched on both (a bare value names no system, so it
   would match that value in every system, and is refused `403`), and at most one each of
@@ -3601,6 +3594,54 @@ message bytes are unchanged: a system that ignores the header receives
 exactly what it did before. If your system validates `X-Correlation-Id` its
 own way, set `PAYER_DAVINCI_BACKEND_CORRELATION=off` and it is not sent.
 
+**Which provider sent it.** From v1.18.0, every call your gateway makes to your system within a
+provider's PAS request names the provider the network authenticated as the request's sender:
+the forward of `$submit`, its update and `$inquire`; each call of a provider's Subscription to the
+PAS topic ([below](#take-a-providers-subscription-to-the-pas-topic-payer-optional)), the
+gateway's own read before an update, a delete or a `$status` included; and each read of your
+system of record within those legs, such as the member's lookup. The header is
+
+`X-SHN-Requester: <provider participant id>; identifiers="<system>|<value> …"`
+
+with the organization identifiers the network's registry attests for that provider,
+space-separated, an NPI written `http://hl7.org/fhir/sid/us-npi|<npi>`. The `identifiers` part
+is left out when the registry attests none. It is the header a provider's system receives naming
+the payer on the CDex legs, in the same form.
+
+- **Set by your gateway alone.** It is built from the envelope's authenticated sender and the
+  registry, never from the provider's message, and a header of that name from a caller never
+  reaches your system.
+- **Information only.** The body your system receives is unchanged: a system that ignores the
+  header receives exactly what it did before, and nothing the network decides rests on your
+  system reading it.
+- **Trusted on your gateway's client alone.** If your endpoint also takes other clients, strip
+  or ignore the header from any of them. A redirect hop to another origin carries no header your
+  gateway sets but `Accept` ([INTEGRATION.md](INTEGRATION.md#authenticating-to-your-backend-smart-backend-services), "Redirects").
+- **Nothing is sent when the network cannot state the sender.** A provider whose registry entry
+  your gateway does not hold when the leg opens is answered `500` (`the gateway cannot name the
+  request's sender to its participant's system: the sender left its registry after the request reached it; nothing
+  was sent`), your gateway's own fault. A sender your gateway's registry holds in a role that
+  does not send the request (only a provider sends a PAS request) is refused `403 the request's
+  sender is not registered in a role that sends this request; nothing was sent` on `authority`,
+  at every conformance level. That is reached only where your gateway's registry and the
+  network's Authorization Framework disagree about the sender. The header never reads as a
+  sender with no attested identifier for a sender your gateway could not read.
+- **A claim that names another organization is carried.** A `$submit`, update or `$inquire`
+  whose provider organization is not one the network attests for the sender is carried as sent,
+  at every conformance level, and noted as the observer event `pas.requester-differs`, which
+  carries no identifier. It is never refused: your system sees both the header and the claim, and
+  decides what a difference means to it. The organization is read by structure. `Claim.provider`
+  is resolved within the Bundle by `fullUrl`, or, written `#<id>`, to the resource of that id
+  contained in the resource that makes the reference (a contained resource's `#<id>` names
+  another resource its container holds): an Organization's NPIs are compared; for a PractitionerRole, its `organization`
+  is resolved the same way and that Organization's NPIs compared, never the PractitionerRole's
+  own identifiers. A `Claim.provider`, or an Organization it reaches, that cannot be read raises
+  the event too. A claim that states no organization NPI to compare (a reference that resolves to
+  no entry and no contained resource, a PractitionerRole with no `organization`, an Organization
+  with no NPI) raises none, and so does a `Claim.provider` that names its organization by an
+  identifier alone: it is not resolved, and your gateway never matches the sender by an
+  identifier's text. The claim's X12 sender code is not compared.
+
 | Env var | Description |
 |---|---|
 | `PAYER_DAVINCI_BASE_URL` | Base URL of the payer's own Da Vinci endpoint (e.g. `https://api.payer.example/davinci`). **Required for `ROLE=payer`.** Every Da Vinci leg — CRD, DTR and PAS — is answered there; the gateway has no in-process payer of its own, so a `role=payer` gateway without this refuses to boot with an error naming it. |
@@ -3631,7 +3672,7 @@ own way, set `PAYER_DAVINCI_BACKEND_CORRELATION=off` and it is not sent.
 | `PAYER_DAVINCI_BACKEND_HEADERS` | Fixed request headers for a partner system that routes on one (a tenant or plan key its API gateway reads before any payload), as comma-separated `Name: value` pairs, e.g. `X-Route-Key: plan-7`. Sent on every request to the partner's bases — the CDS service listing read, each CRD post, the DTR and PAS operations (`$submit` and `$inquire`) and the connectivity probes — and **never** to `PAYER_DAVINCI_TOKEN_URL`. From v1.9.0, a redirect your system answers with to another origin (another scheme, host or port) is followed without them, as it is without `Authorization`, and they are not sent after the first hop to another origin, for the rest of the redirect chain, even back at your system; a chain of redirects within your system's origin keeps them. From v1.10.0, a request that carries a body (each CRD post, the DTR and PAS operations) follows no redirect to another origin at all, so only a bodiless read is followed there, without them. From v1.12.0, that hop, and every later hop of its chain, carries no header but `Accept`, `Accept-Language` and `User-Agent`, and none of these headers, even one named `Accept-Language` or `User-Agent`. The message bytes are untouched: this is addressing for your own system, not a change to what the request asserts. Refused at boot: a pair that is not `name: value`, an empty name or value, a name or value that is not a valid HTTP field, a repeated name, and the names this gateway sets itself (`Authorization`, `Content-Type`, `Accept`, `Host`, `Content-Length`, `X-Correlation-Id`) or hop-by-hop names (`Connection`, `Transfer-Encoding`, `Upgrade`, …). A value cannot contain a comma. Requires `PAYER_DAVINCI_BASE_URL`. |
 | `PAYER_DAVINCI_BACKEND_TIMEOUT` | How long this gateway waits for your system on each operation it forwards, counted from the leg's arrival at this gateway, as a Go duration from `1s` to `28s` (from v0.59.0). Unset: `25s`, under the requester's 30 s leg budget by enough that a system slower than it is answered as its own timeout, this gateway's framed `504`, while the requester is still waiting, and recorded as your system's `timeout`. Any other value refuses the boot, as does setting it without `PAYER_DAVINCI_BASE_URL`. |
 | `PAYER_DAVINCI_BACKEND_CORRELATION` | Whether each operation forwarded to your system carries `X-Correlation-Id` with the leg's id. Unset (or `on`, the default): it does. `off`: no `X-Correlation-Id` is sent, for a system that validates that header its own way; nothing else changes. Any other value refuses the boot, as does `off` without `PAYER_DAVINCI_BASE_URL`. `PAYER_DAVINCI_BACKEND_HEADERS` can never name `X-Correlation-Id`, whatever this is set to. |
-| `PAYER_DAVINCI_STRICT_EXTENSIONS` | **No longer read** (from shn-gateway v1.0.0). It reserved a per-peer strict-extensions overlay (FR-G52) that never had a routing effect. A gateway that sets it, to any value, logs `gateway: WARNING: PAYER_DAVINCI_STRICT_EXTENSIONS is set but no longer read` at boot and starts; remove it. A gateway SHN hosts for you no longer renders it. |
+| `PAYER_DAVINCI_STRICT_EXTENSIONS` | **No longer read** (from shn-gateway v1.0.0). It reserved a per-peer strict-extensions overlay (FR-G52) that never had a routing effect. A gateway that sets it, to any value, logs `gateway: WARNING: PAYER_DAVINCI_STRICT_EXTENSIONS is set but no longer read` at boot and starts; remove it. |
 
 **Removed settings.** `PAYER_DAVINCI_CRD_HOOK`, `PAYER_DAVINCI_DISPATCH_HOOK` and
 `PAYER_DAVINCI_CRD_COVERAGE_BUNDLE` no longer exist. The request's hook is never changed, and
@@ -3658,16 +3699,42 @@ by `url`, the pages of that search and the instance `$status`. The leg is
 either side. Every rule your gateway holds the interaction to is the one it holds a payer's
 Subscription to on the HRex Task topic at a provider ([Take a payer's Subscription to its Tasks'
 changes](#take-a-payers-subscription-to-its-tasks-changes-provider-optional)), with the roles
-the other way round, and two differences:
+the other way round, and one difference:
 
-- **The filter.** A Subscription to the PAS topic names exactly one `org-identifier` in its
-  filter, and each value must be an identifier the network attests for the provider that sends
-  it: an NPI today. A value written `system|value` must equal an attested identifier; a value
-  with no system, as the PAS specification writes its example, must equal the value of one. Any
-  other is refused `403` on authority, and nothing reaches your system. A value is never
-  rewritten.
-- **No header of the network's.** The forward names the provider in no header: the filter,
-  held to the provider's attested identifiers, says whose Subscription it is.
+- **The filter.** A Subscription to the PAS topic names exactly one organization filter, and
+  each value must be an identifier the network attests for the provider that sends it: an NPI
+  today. A value written `system|value` must equal an attested identifier; a value with no
+  system, as the PAS specification writes its example, must equal the value of one. Any other
+  is refused `403` on authority, and nothing reaches your system. A name or a value is never
+  rewritten. From v1.18.0 the filter is named `org-identifier`, as the PAS specification names
+  it, or `orgIdentifier`, as the PAS topic's `canFilterBy` and the IG's example Subscriptions
+  name it: one filter at every PAS line, so a filter naming both is refused. Before v1.18.0 only
+  `org-identifier` is taken. Your system receives the name the provider wrote, and answers it as
+  it would directly: if it reads only one name, its own refusal of the other reaches the
+  provider as you sent it. `identifier`, the name PAS 2.0.1's narrative gives the filter, is
+  refused: the leg settles no IG line, so nothing in the message says it is 2.0.1's.
+  From v1.18.0 another parameter beside the organization filter reaches your system as the
+  provider wrote it, with a modifier, a comparator or a value list, and your system answers it
+  as it would directly: a Subscription's filters are a conjunction, so it can only narrow what you
+  send. Before v1.18.0 any other parameter is refused `403` on authority. A parameter your
+  system could read as the organization filter in place of the one checked counts as it:
+  a name equal to `org-identifier`, `orgIdentifier` or `identifier` once case, hyphens and
+  underscores are set aside, and any of these with a modifier or after a resource type
+  (`Claim.orgIdentifier`). Beside the organization filter it names the filter twice, and is
+  refused. Every value of the organization filter's list must be attested, and the organization
+  filter is listed for no resource type or for `ClaimResponse`, the resource the topic triggers
+  on; listed for another it is refused. A filter holding a percent sign, plus sign, backslash,
+  space or control character anywhere is refused before it is read, another parameter's value
+  that needs an escape (a date with a `+hh:mm` offset) among them, and so is a modifier holding
+  more than letters, digits and hyphens (a chain after a type modifier, or `_has`); a direct
+  pair would exchange both.
+
+**The provider is named.** From v1.18.0 each call to your system names the provider the network
+authenticated in `X-SHN-Requester`, as every call within a provider's PAS request does
+([Native-forward payer mode](#native-forward-payer-mode-payer_davinci_), "Which provider sent
+it"), and as the HRex Task topic's leg names the payer. The filter, held to the provider's
+attested identifiers, is checked by your gateway whatever your system does with the header.
+Before v1.18.0 the forward named the provider in no header.
 
 **Taking it.** Your gateway takes the leg exactly when you set
 `PAYER_DAVINCI_SUBSCRIPTION_SCOPE` (table above), from that setting alone. It then declares the
@@ -3691,8 +3758,7 @@ start otherwise:
 A gateway that does not take the leg answers one that reaches it `422 this payer takes no
 provider's Subscription to the PAS topic: its gateway reaches no Subscription endpoint of its own
 system for providers` (`routing`); the Hub routes none to it, refusing the provider `422 the
-recipient does not take …`. A hosted payer tenant takes the leg the same way on SHN Cloud, from
-v1.16.0, with the same rules.
+recipient does not take …`.
 
 **A system that does not serve Subscription.** The leg is declared from your setting, whatever
 your system serves. A provider's Subscription that reaches a system that does not serve
@@ -3770,8 +3836,8 @@ gateway refuses, with nothing sent:
 
 | Refusal | Levels | Status | Recorded |
 |---|---|---|---|
-| a ClaimResponse anywhere in the notification whose `applicationReceiverCode` (`extension-TransmissionIdentifiers`, a `valueString`) names an identifier the network does not attest for the provider, names one by a value that is not a string or with a `value[x]` beside its `valueString`, or that names none; a notification with no ClaimResponse; one holding an object whose `resourceType` is not a string with a value | every level | `403` | `authority` |
-| a decision whose patient the network cannot identify: a ClaimResponse, anywhere in the notification, naming no patient or one that resolves to no Patient, an entry after the SubscriptionStatus whose resource is neither a Bundle nor a ClaimResponse, or a defect touching that binding (a ClaimResponse entry it cannot read, a patient resolving to an identity an unreadable entry, or two entries, claim, an unreadable Patient carrying the patient's id, or any unreadable entry the binding would draw on given the decision as sent: a Patient carrying the member's demographics, or a Coverage that would make the member's number a party's) | every level | `422` | `authority` |
+| a ClaimResponse anywhere in the notification whose `applicationReceiverCode` (`extension-TransmissionIdentifiers`, a `valueString`) names an identifier the network does not attest for the provider, or names one by a value that is not a string or with a `value[x]` beside its `valueString`, or whose extensions, or its TransmissionIdentifiers extension's own, are not an array of objects; one holding an object whose `resourceType` is not a string with a value. A ClaimResponse naming no receiver code is not checked further: the notification address your gateway minted for the Subscription holds it to the subscriber. Checked before the patient: a decision that would meet this row and the next is refused here | every level | `403` | `authority` |
+| a decision whose patient the network cannot identify: a notification whose content carries no ClaimResponse, since the leg names the patient its ClaimResponse names; a ClaimResponse, anywhere in the notification, naming no patient or one that resolves to no Patient, an entry after the SubscriptionStatus whose resource is neither a Bundle nor a ClaimResponse, or a defect touching that binding (a ClaimResponse entry it cannot read, a patient resolving to an identity an unreadable entry, or two entries, claim, an unreadable Patient carrying the patient's id, or any unreadable entry the binding would draw on given the decision as sent: a Patient carrying the member's demographics, or a Coverage that would make the member's number a party's) | every level | `422` | `authority` |
 | a decision larger than your gateway reads within its own limit | every level | `422` | `authority` |
 | a notification the provider's gateway cannot make E-22 on, since it cannot be read one way only (JSON with a lone surrogate in a string, say); the provider's gateway refuses it `400` on fidelity too | every level | `400` | `fidelity` |
 | a notification naming more than one patient: ClaimResponses naming more than one, any patient on its involved list that binds otherwise than the leg's patient, or a decision naming a subject that is not its ClaimResponse's patient by the subject rule a PAS answer is held to at the line the decision is read at; a patient on the involved list that your system of record cannot answer for is no second patient: the check cannot finish, recorded as an unavailable `patient.mixed` finding (at `observe` and `structural`, the notification carried), and the notification is refused with that system's failure as its status and message (`503` when it is unavailable, `502` otherwise), not this row's `422` | `strict` | `422` | `conformance` (`patient.mixed`) |
@@ -3821,9 +3887,7 @@ rule, at every conformance level, with nothing sent:
 | every other refusal of a Subscription interaction, as a payer's gateway refuses its system's at a provider's base ([the subscriber's routes](#subscribe-to-the-providers-tasks-changes-payer-from-shn-gateway-v1130)) | as there | as there |
 
 The payer's PAS base serves no CapabilityStatement yet, so it declares no `Subscription`; your
-system uses the base without reading one. On SHN Cloud a hosted provider's edge forwards these
-routes' `GET`, `POST`, `PUT`, `PATCH` and `DELETE`; a `HEAD` is refused `403` at the edge, so
-send the `GET`.
+system uses the base without reading one.
 
 Your gateway opens the endpoint and header values your system wrote into its Subscription,
 which your gateway sealed when the Subscription was made, and delivers the notification by
@@ -3855,8 +3919,6 @@ delivered it twice. Your gateway refuses, at every conformance level, with nothi
 | a signal-leg endpoint answer, at any status, that is FHIR other than an `OperationOutcome` holding no resource or, from v1.16.0, an acknowledgement Bundle holding none | `502` | `authority` |
 | a notification reaching a gateway whose `PROVIDER_PAS_SUBSCRIPTION` is unset (the Hub still holding its earlier declaration) | `422 this provider takes no payer's PAS notification: …` | `routing` |
 | a decision notification relay cannot read one way only (JSON with a lone surrogate in a string, say), so E-22 cannot be made on it; never delivered with the payer's `payer-url` (the payer's gateway refuses it `400` too) | `400` | the fidelity of SHN's own edit |
-
-A hosted provider tenant takes the leg the same way on SHN Cloud, from v1.16.0.
 
 ### CDS service selection
 
@@ -3922,8 +3984,7 @@ credential, at `GET /cds-client/jwks.json` on its own base (public members only;
 holding a private member is never served). Unless `PAYER_DAVINCI_CDS_JWT_JKU` says otherwise,
 each JWT's `jku` names that URL when the base is `https`; over `http` (a local stack) no
 `jku` is sent, and the boot log says so. Register the issuer and the JWK Set URL (or the
-key set itself) with your CDS service. A gateway SHN hosts for you shows both on its tenant
-page.
+key set itself) with your CDS service.
 
 **Keeping the access token.** A CDS service built to take your SMART access token instead
 can keep it: set `PAYER_DAVINCI_CDS_AUTH=access-token`. With no signing key (a client secret,
@@ -4070,16 +4131,43 @@ On `/dtr/payer/…` and `/dtr/fetch-server/…`:
    does not decode `415` (`integrity`).
 
 On `POST /Questionnaire/$next-question`, the body is read first (`413`, `415` as above), then:
-1. no adaptive address in this gateway's form, or one whose prefix is not your ingress base
-   exactly: `422`
-   `a $next-question round names no payer: it carries no member, order or coverage to route by. Fetch the questionnaire package through this gateway and call the questionnaireAdaptive address it returns`;
-   more than one distinct address: `422`, naming that; an address whose remainder is not clean:
-   `422`, as on `/dtr/payer/…`; each recorded as `routing`;
-2. the checks on the payer and the line the address names, as 1 to 4 above.
+1. more than one distinct adaptive address in this gateway's form: `422`, naming that; an
+   address whose remainder is not clean: `422`, as on `/dtr/payer/…`; each recorded as
+   `routing`;
+2. with one address, the checks on the payer and the line it names, as 1 to 4 above;
+3. with none (from shn-gateway v1.18.0), the round is routed by the payer that issued its
+   Questionnaire, read from the issuer record below: the canonical the QuestionnaireResponse's
+   `questionnaire` names, when absolute, and the `url` and `version` of each Questionnaire the
+   round carries. Then:
+   - no payer recorded for any of them: `422`
+     `a $next-question round names no payer: it carries no member, order or coverage to route by, no adaptive address this gateway issued, and no Questionnaire this gateway carried in a payer's package. Fetch the questionnaire package through this gateway and call the questionnaireAdaptive address it returns`;
+   - a canonical two payers' packages carried, or two canonicals naming two payers: `422`
+     `the round's Questionnaire was carried in more than one payer's package, so it names no one payer: call the questionnaireAdaptive address the package returned`;
+   - more than 256 distinct canonicals, more than a package records (each is a lookup in the
+     record, so none is looked up): `422`
+     `the round names more than 256 Questionnaires, more than a questionnaire package records, so it names no one payer: call the questionnaireAdaptive address the package returned`;
+   - each recorded as `routing`, at every level, and answered as an OperationOutcome; an unknown
+     issuer is never guessed;
+   - the record unavailable (a store outage): `503`, the gateway's own unavailability: recorded
+     as its own failure (outcome `other`, no rule), never a refusal and never read as no payer,
+     and counted as `StoreError` `dtr-issuer`;
+   - the recorded payer no longer a registered payer: `422`
+     `the payer whose package carried the round's Questionnaire is not a registered payer: fetch the questionnaire package again`,
+     recorded as `routing`; one whose gateway does not accept framed DTR operations: `502`, as on
+     `/dtr/payer/…`.
+
+   A round routed by its issuer names no address, so the payer's gateway delivers it at its own
+   DTR base for the line, with nothing to restore.
 
 Then, on every route, the round's patient, bound as the package route binds its patient:
-- an input that is not a QuestionnaireResponse or a Parameters carrying one: `400`
-  `parse next-question input failed`, recorded as `authority`;
+- the round's QuestionnaireResponse is read bare, or from a Parameters under exactly one of
+  `in` or `questionnaire-response-in` (DTR 2.1.0) or `questionnaire-response` (SDC 3.0.0, which
+  DTR 2.0.1 uses, and DTR 2.2.0), whatever the round's line;
+- a Parameters carrying it under more than one of those names can be read two ways: `400`
+  `the round carries its QuestionnaireResponse in more than one parameter (in, questionnaire-response-in or questionnaire-response): it can be read two ways, so it is not read`,
+  recorded as `integrity` at every level;
+- an input that is not a QuestionnaireResponse or a Parameters carrying one under those names:
+  `400 parse next-question input failed`, recorded as `authority`;
 - no subject: `422`; a subject that is not a Patient reference: `403`; each recorded as
   `authority`;
 - your system of record unavailable: its outage answer, as on the package route;
@@ -4107,16 +4195,39 @@ payer's gateway tagged the address at. The payer's gateway delivers the round at
 which the tag binds, and records a round framed at another line as a line carry. The payer's answer is carried as sent and checked at your
 gateway's conformance level as the package answer is, and E-12 applies to it again.
 
-**Known limits.** A client that posts its rounds to the plain route reaches the payer only when
-its QuestionnaireResponse carries an address your gateway re-keyed: one that did not fetch the
-package through your gateway, or whose address was carried as sent (any `E-12` reason above),
-is refused. Such a client works when it calls the `questionnaireAdaptive` address the package
-gives it, as DTR asks. A Questionnaire naming two adaptive addresses cannot be routed by the
-plain route, though the client can call either address.
+**The issuer record** (from shn-gateway v1.18.0). Each package answer your gateway carries from
+a payer records, for each Questionnaire and ValueSet that is a top-level entry of its
+bundle, and for the adaptive Questionnaire contained in its QuestionnaireResponse, the
+canonical (`url` and `version`), the payer and the DTR line it was carried at, Questionnaires
+first and at most 256 per answer. Nothing else: no questionnaire content and no patient value.
+Only an answer carried to your client as an answer is recorded; the payer's error is not. The same canonical from the same payer again takes
+the new line and is refreshed; from another payer it is marked conflicted, never overwritten,
+and stays so. A record is kept 184 days from its last change, the pend ledger's retention, so it
+outlasts any DTR session, which a package answer starts and the payer's own pend window bounds;
+past that it reads unknown, and the next package records it afresh. Recording never changes the
+answer your client receives. It is made, in one store call, before the answer is written, so a
+round posted the moment the package arrives finds it; a stalled database holds the answer for at
+most the store's one timeout, and a failed write is logged and counted (`StoreError`
+`dtr-issuer`), records none of that answer's canonicals, and the answer is carried.
 
-On the hosted gateway service, the edge forwards these three routes for a provider with
-`PROVIDER_DAVINCI_INGRESS=1` from shn-gateway v1.8.0. On an older release it answers them `403`,
-as it does any route that release does not serve.
+Where it lives follows the Store: with `SHN_STORE_DATABASE_URL`, in `gw_dtr_issuer`, shared by
+every replica and kept across a restart; without it, in memory, so a restart empties it, and a
+plain round naming a Questionnaire fetched before the restart reads unknown and is refused `422`
+until the client fetches the package again or calls the address the package returned. In
+memory the record holds at most 131,072 canonicals, expired ones dropped first; past that a new
+one is not recorded and reads unknown (logged, not counted as a store failure).
+
+A write lost to a store failure cannot mark a conflict: if a second payer's package carried a
+canonical while the record could not be written, the canonical stays the first payer's, and a
+plain round naming it goes to the first payer. Canonicals past an answer's first 256 are not
+recorded either, so they mark no conflict.
+
+**Known limits.** A client that posts its rounds to the plain route, with no address your gateway
+re-keyed, reaches the payer only when its Questionnaire came in a package your gateway carried
+from that payer alone, and while the record holds it (above). Such a client always works when it
+calls the `questionnaireAdaptive` address the package gives it, as DTR asks. A Questionnaire
+naming two adaptive addresses cannot be routed by the plain route, though the client can call
+either address.
 
 ## Adaptive questionnaire addresses: the payer's tags and the restore (payer)
 
@@ -4170,6 +4281,19 @@ nothing to configure:
   address names is delivered at the address's line, which the tag binds, and the difference is
   recorded (the `contract.line-carried` event, and `request` in the exchange record's
   `LineCarried`); it is not refused.
+- **Names (from v1.18.0).** Whatever the round's line, your gateway reads a round's
+  QuestionnaireResponse bare or under one of `in`, `questionnaire-response-in` or
+  `questionnaire-response`, and your system's answer bare or under one of `out`,
+  `questionnaire-response-out`, `return` or `questionnaire-response`. At every level:
+  - a round carrying it under more than one of those names is refused `400`, recorded as
+    `integrity`, and nothing reaches your system;
+  - an answer carrying it under more than one is refused
+    `502 next-question response carries its QuestionnaireResponse in more than one parameter (out, questionnaire-response-out, return or questionnaire-response): it can be read two ways, so it is not carried`,
+    recorded as `integrity`, with your system's answer recorded `malformed`.
+
+  An answer under none of those names is one your gateway cannot read (`answer.shape`): carried
+  at `none`, recorded at `observe`, refused `502` at `structural` and `strict`, and never
+  compared for its patient.
 - **The restore (registered edit E-13, `dtr-adaptive-address-restore`).** Before your gateway
   forwards a `dtr-questionnaire-fetch`, `cdex-attachment-submit`, `pas-claim`, `pas-claim-update`
   or `pas-claim-inquire` request to your system, it restores each adaptive address in it that:
@@ -4427,9 +4551,9 @@ A provider whose gateway does not serve reads is listed with `"reads": false`; a
 is refused by the Hub on `routing`, with the Hub's own status and reason, as on every leg.
 
 **The answer** is the provider's, delivered as it came. A `2xx` keeps its status, media type,
-`ETag`, `Last-Modified` and `Retry-After`. A non-`2xx` keeps its status, media type and body; the
-network carries no other header of it, so its `Retry-After` or `Last-Modified` does not reach
-your system. Three answers come from the provider's gateway rather than
+`ETag`, `Last-Modified` and `Retry-After`. A non-`2xx` keeps its status, media type and body,
+and from v1.18.0 its `ETag`, `Last-Modified` and `Retry-After` too; before v1.18.0 the network
+carries no other header of it. Three answers come from the provider's gateway rather than
 its system, each an OperationOutcome that gateway writes: the network's `404` (`Task not found`)
 for a Task the network did not carry for you, the same bytes whatever is wrong with it; a `502`
 for a Task that gateway cannot bind to a patient; and its `422` (`routing`) when its participant
@@ -4948,46 +5072,17 @@ claiming none, and relays an answer stamped with another line than the leg route
 recorded (the `contract.line-carried` observer event and the exchange record's
 `LineCarried`). Set `REQUIRE_SHARED_LINE=true` to have such a pair refused instead.
 
-From shn-gateway v0.63.0, your gateway translates between IG lines only if you turn it on
-(`TRANSLATE_IG_LINES=true`). Unset, it translates nothing: a pair that shares no line is
-built natively at a line the peer declares where your gateway can build it and has a lane
-for it, and otherwise carried as sent and recorded, and a payer's questionnaire package
-answer reaches your system exactly as it arrived. With it on, a message your gateway builds
-is carried to the peer's line through the registered compatibility steps where a certified
-translation exists, and otherwise carried and recorded the same way; a questionnaire package
-answer is carried into your gateway's DTR line's names (registered edit E-08).
-
-With it on, a translation is planned only to a line whose validator lane can certify it.
-A default lane serves once it has qualified. An explicitly configured lane
-(`FHIR_VALIDATE_URL_<line>`, or `FHIR_VALIDATE_URL` at its own line) is used as configured
-until it fails at the connection: it
-refuses, resets or drops the connection, or cannot be reached. From then on a message is
-carried at its own line and recorded, as when no translation exists, or refused as
-`routing` under `REQUIRE_SHARED_LINE`. A lane that only fails to answer in time may be
-busy, so your gateway asks it for its `GET /metadata` once (at most once every 30 s) on a
-connection of its own, and keeps using it if it answers. While a lane cannot be reached,
-your gateway asks for its metadata every 30 s for the first hour, then every 5 minutes, and
-plans translations to it again at the first answer of any status. The gateway logs
-`validator_lane_unreachable` and `validator_lane_reachable` when a lane changes state.
-
-- **The exchange that finds the lane down.** A lane can fail after a translation was
-  planned to it: between the walk and the check of what the walk made. That exchange is
-  refused `500`, with nothing sent, because your gateway could not certify its own edit.
-  The exchanges after it are carried.
-- **A lane that is still warming.** A validator can answer its metadata before it has
-  warmed up. The first check after it comes back can then run out of time: that exchange
-  is refused, and the lane stays in use. The validator image the gateway bundle ships
-  (`deploy/validator`) closes every connection until it has warmed up, so it is never
-  used early.
-- **Governed checks are unchanged.** Every other check calls the lane exactly as before,
-  and native reach still needs the lane configured (the one exception, at `none`, is in
-  the lane map's egress direction below). Only the planning of a translation reads
-  whether the lane can be reached.
+From shn-gateway v0.63.0, your gateway translates nothing between IG lines: a pair that shares
+no line is built natively at a line the peer declares where your gateway can build it and has a
+lane for it, and otherwise carried as sent and recorded, or refused as `routing` under
+`REQUIRE_SHARED_LINE=true`; a payer's questionnaire package answer reaches your system exactly
+as it arrived. Before v0.63.0 every gateway translated. Translation between IG lines
+(`TRANSLATE_IG_LINES`) is not offered to participants; it is for SHN's own test use only.
 
 | Env var | Description |
 |---|---|
 | `REQUIRE_SHARED_LINE` | `true` or `false`; unset means `false`. From shn-gateway v0.62.0. Set `true` and your gateway refuses, as `routing`, a pair that shares no declared IG line: a leg to a peer that no shared line, native reach or transform chain reaches (`422 no shared contract line …`); a leg forwarded to your own Da Vinci system (`PAYER_DAVINCI_CONTRACT_VERSIONS`) on the same terms; a request whose frame claims a line your gateway cannot build or validate at (`422 request declares contract version …`); from shn-gateway v0.63.0, whatever lines the pair shares, an amendment or inquiry your gateway builds about a pended prior authorization whose pinned line nothing reaches any more (your system's own is carried exactly as sent) (`422 … no bridge to the pinned line … remains available`; unset, it is built at a line you declare, one the payer also declares if there is one, and carried); a request whose walk to the payer's line would change it, from your own EHR (CDS Hooks or questionnaire-package) or built by your gateway (PAS inquiry) (`422 … cannot be carried to the payer's line unchanged`); and a 2xx answer stamped with another line than the leg routed (`502 … response contract version mismatch …`). Unset, each is carried and recorded. It never changes the line a pair that shares one routes at. Before v0.62.0 every one of these was refused. Any other value refuses to boot. |
-| `TRANSLATE_IG_LINES` | `true` or `false`; unset means `false`. From shn-gateway v0.63.0. Optional, and off unless you turn it on. Set `true` and your gateway translates between IG lines: a message it builds for a peer that shares no line with it is carried to the peer's line through the registered compatibility steps where a certified translation exists (a chain whose only outcome would be a refusal, such as one that needs PAS's gated 2.0 to 2.1 step, is never planned: the message is carried at its own line and recorded), and a payer's questionnaire package answer from another DTR line is carried into your gateway's line's parameter names (E-08). The boot log states `TRANSLATE_IG_LINES=true` when it is on. Unset, nothing is translated: such a message is built natively at a line the peer declares where it can be, else carried as sent and recorded, and the answer is carried exactly. Before v0.63.0 every gateway translated. From v1.12.0 a message your gateway translates is checked against the target line's own profile for its resource and leg, the profile that line certifies it at, not only against its base FHIR definition: a PAS request Bundle at the line's request Bundle profile on a `$submit` or an update, and at its inquiry request Bundle profile on an `$inquire`. At PAS 2.1 and 2.2 the validator cannot read a request Bundle against that profile (it can stop without a verdict, `HAPI-0389`, when the Claim matches its Claim profile with only information to report), so there your gateway reads it per entry, in one `$validate` call with no profile asked: the Bundle without the request Bundle profile, unversioned or at the line's version, in its `meta.profile`, and each Claim declaring, after whatever it declares, the line's version of each Claim profile it is read against (the Claim profiles its own `meta.profile` names; else `profile-claim-update` when it names a related Claim, `profile-claim` when it does not), so the validator holds each Claim, and the entries it points to, to their profiles in the Bundle; and the request Bundle profile's own constraints on the Bundle itself (an identifier, type `collection`, a timestamp, an entry, every entry's `fullUrl` and `resource` and none's `search`, `request` or `response`, one or two Claims and, at 2.2, the Claim first), which your gateway reads as the validator would. Only the copy sent to your validator is changed; the message sent is the translation as made. A known limit: a PAS request's embedded DTR questionnaire response is carried at the line it was built at, so a 2.1 request whose response is DTR 2.1 content does not meet DTR 2.2's definitions and is refused at 2.2 (as it was before v1.12.0, at the target line's base FHIR definition). A translation that is not valid there is refused `422` at every level, whatever `CONFORMANCE_ENFORCEMENT` says, and recorded as a `fidelity` refusal at stage `verify`: nothing is sent. One whose only findings there are codes the target line's lane could not check is carried, and its finding records verdict `unchecked`. A resource no compiled-in workstream certifies at that line is checked at its base FHIR definition. Any other value refuses to boot. |
+| `TRANSLATE_IG_LINES` | Not offered to participants; for SHN's own test use only. Leave it unset (unset means `false`): nothing is translated between IG lines. Before v0.63.0 every gateway translated. Any value other than `true` or `false` refuses to boot. |
 | `SHN_CONTRACT_VERSIONS` | This gateway's own **declared** exchange-contract versions: comma-separated `<contract>@<line>` tokens, e.g. `pa.crd@2.2, pa.dtr@2.2, pa.pas@2.2`. Drives leg selection, the published `CapabilityStatement`s and `.well-known/davinci-configuration`, and the declaration peers route against. Must be a **subset of the native set** (`pa.crd@{2.0,2.1,2.2}`, `pa.dtr@{2.0,2.1,2.2}`, `pa.pas@{2.0,2.1,2.2}`) — a token outside it is a boot error, not a routing outcome. From shn-gateway v0.62.0 no gateway declares `pa.pdex@2.1`: a gateway serves no Patient Access API and builds no PDex resource, and a set still naming it refuses boot with an error saying to remove it (remove it before upgrading; earlier releases boot without it too). Unset ⇒ the build default, the canonical `2.0` line (`pa.crd@2.0`, `pa.dtr@2.0`, `pa.pas@2.0`; before v0.62.0 also `pa.pdex@2.1`). From shn-gateway v0.59.0, a payer that forwards to its own system (`PAYER_DAVINCI_BASE_URL`) and declares that system's versions (`PAYER_DAVINCI_CONTRACT_VERSIONS`) derives this set instead when it is unset: the system's `pa.crd`, `pa.dtr` and `pa.pas` lines (before v0.62.0, plus `pa.pdex@2.1`). The gateway logs `gateway: declaring <set>, derived from PAYER_DAVINCI_CONTRACT_VERSIONS` at boot; the registry entry peers select it against must declare the same set (see [Opting a line in](#opting-a-line-in), step 3). A derived line needs its validator lane exactly as a declared one does, and a system line this build cannot exchange refuses boot, naming it. Earlier releases declare the build default, which advertises lines the forward then refuses. From shn-gateway v0.59.0, any payer that forwards to its own system also refuses to boot when its declaration, set or derived, has no `pa.crd`, `pa.dtr` or `pa.pas` line: no provider could reach it for prior authorization. |
 | `FHIR_VALIDATE_URL_2_1` | Optional **2.1** `$validate` address override. Compose default: `http://shn-validator-2-1:8080/fhir`. |
 | `FHIR_VALIDATE_URL_2_2` | Optional **2.2** `$validate` address override. Compose default: `http://shn-validator-2-2:8080/fhir`. |
@@ -5115,7 +5210,7 @@ validator could not check), the verdict is `unavailable` with `error` `terminolo
 not `invalid`: the validator reached no verdict on the message. From shn-gateway v0.63.0 so is a
 lane that stops without a verdict (`HAPI-0389`: "failed to validate, but no errors", as it can on
 a PAS 2.1 or 2.2 request Bundle read against its profile; from v1.12.0 a request Bundle certified against that
-profile at 2.1 or 2.2 is read per entry, as `TRANSLATE_IG_LINES` describes, so its lane is not asked to read it against the profile) or that read no payload (`HAPI-0992`):
+profile at 2.1 or 2.2 is read per entry, as `CONFORMANCE_ENFORCEMENT` describes, so its lane is not asked to read it against the profile) or that read no payload (`HAPI-0992`):
 `unavailable`, with `error` `certification validator did not judge the payload`. So is a lane
 whose errors are a regex check it could not run (`TYPE_SPECIFIC_CHECKS_DT_PRIMITIVE_REGEX_EXCEPTION`,
 which a validator reports on a value that matches its type when a regex overruns its time limit; or, from v1.2.0, `REGEX_MATCH_TIMED_OUT`, for a regex a profile sets), alone or with the
@@ -5139,7 +5234,7 @@ mis-validated. Each declared non-canonical line therefore needs its own `$valida
 at every level but `none`, which validates nothing (from v0.63.0).
 `FHIR_VALIDATE_URL` (the base variable, above) remains the canonical `2.0` lane.
 The gateway resolves explicit per-line override first, then the existing canonical
-endpoint, then the Compose default. Kit child ports and hosted service addresses
+endpoint, then the Compose default. Kit child ports
 continue to come from their existing launcher wiring; they need not use Compose DNS.
 Malformed override URLs refuse startup. Explicit endpoints keep their existing
 startup behavior for routing; setting an override does not trigger synthetic qualification of
@@ -5215,10 +5310,7 @@ contract is single-line from v0.62.0: PDex was, and no gateway declares it now.
    - **A gateway that registers through the SDK** passes the set to
      `Identity.RegistrationWithDeclared`.
 
-   Every run of `shn register` or `shn rotate` prints the set it sends: check it. A gateway SHN
-   hosts for you needs no rotation: SHN's hosting service republishes a changed declaration
-   itself, withdrawing a dropped line before the new configuration rolls out and publishing a
-   new line once the gateway serving it is running.
+   Every run of `shn register` or `shn rotate` prints the set it sends: check it.
 4. **Peers converge on their next registry poll.** Until they do, they are still selecting
    against your previous declaration.
 
@@ -5245,7 +5337,7 @@ pends first — treat it as a migration, not a config edit. The same rule holds 
 *swapping* (`2.0` → `2.2` in one step): that is a shrink and a grow at once, and the shrink
 half strands pends.
 
-### Configuring a validator lane without declaring the line (opt-in, cross-version translation)
+### Configuring a validator lane without declaring the line (opt-in, native reach)
 
 You can point `FHIR_VALIDATE_URL_2_1`/`FHIR_VALIDATE_URL_2_2` at a line's validator **without**
 adding that line's tokens to `SHN_CONTRACT_VERSIONS`. A configured-but-undeclared lane, for any
@@ -5255,9 +5347,9 @@ qualification. Both make the line available in these two directions:
 1. **Egress:** a peer that declares that line becomes reachable by **native reach** (routing
    arm 2 — this build constructs a genuine native payload at that line, zero transform loss)
    even though this deployment never advertises the line itself. Without an explicit or qualified default lane,
-   the same peer would only be reachable, if at all, through a transform chain (arm 3, from
-   v0.63.0 only with `TRANSLATE_IG_LINES=true`), or carried as sent (refused as `routing`
-   under `REQUIRE_SHARED_LINE=true`).
+   the same peer would only be carried as sent (refused as `routing` under
+   `REQUIRE_SHARED_LINE=true`); before v0.63.0 it could also be reached through a transform
+   chain (arm 3).
    From v0.63.0, one exception needs no lane. At `CONFORMANCE_ENFORCEMENT=none` your gateway
    checks no payload, so a message it builds itself (an origination, never a request your
    participant sends) is built at a line it has no lane for when that message's builder is
@@ -5370,16 +5462,16 @@ on every marker this build can check.
 
 | Env var | Description |
 |---|---|
-| `SHN_DEMO_EGRESS_NATIVE_LINES` | Comma-separated contract lines (e.g. `2.0`) that narrow **this gateway's own view of which lines it can reach natively on egress** (arm 2 — see [Configuring a validator lane without declaring the line](#configuring-a-validator-lane-without-declaring-the-line-opt-in-cross-version-translation) above for the arm numbering). Empty (unset — the default) means the full native set, unrestricted. Every token must be a line this build natively speaks; an unknown token is a boot error, and so is a set-but-lineless value (e.g. `","`) — the knob never degrades to a silent no-op. |
+| `SHN_DEMO_EGRESS_NATIVE_LINES` | Comma-separated contract lines (e.g. `2.0`) that narrow **this gateway's own view of which lines it can reach natively on egress** (arm 2 — see [Configuring a validator lane without declaring the line](#configuring-a-validator-lane-without-declaring-the-line-opt-in-native-reach) above for the arm numbering). Empty (unset — the default) means the full native set, unrestricted. Every token must be a line this build natively speaks; an unknown token is a boot error, and so is a set-but-lineless value (e.g. `","`) — the knob never degrades to a silent no-op. |
 
 **Narrows arm-2 routing only — arm 1 is unaffected.** This knob changes which lines a
 narrowed gateway can reach through **native-reach selection** (arm 2: building a leg at a
 line it natively speaks against a peer's declared set) — it has no effect on **arm 1**
 (a leg answered at a line both peers already share/declare): an arm-1 leg routes exactly
 as it would with the knob unset. Narrowing arm 2 makes a peer that only declares a newer
-line unreachable there, so a transform chain (arm 3) fires instead when the gateway
-translates (`TRANSLATE_IG_LINES=true`, from v0.63.0), or the leg is carried as sent at the
-gateway's own line when it does not or no chain resolves — which is the whole point of the
+line unreachable there, so the leg is carried as sent at the gateway's own line (on a gateway
+SHN runs for its own testing with `TRANSLATE_IG_LINES=true`, a transform chain, arm 3, fires
+instead where one resolves) — which is the whole point of the
 knob: simulating "a build that predates the newer contract lines" without running an older
 build.
 
@@ -5390,7 +5482,7 @@ The knob changes what a gateway **routes as**, never what it can **author**.
 
 **Never set this in a participant's deployment config.** It exists for the network's own
 exhibits: the **SHN Kit's bridging demo** (see `kit/README.md`), which restarts its own
-supervised gateway child with it set (and with `TRANSLATE_IG_LINES=true`) to demonstrate
+supervised gateway child with it set (and with `TRANSLATE_IG_LINES=true`, for SHN's own test use only) to demonstrate
 cross-version bridging against skewed peers, and SHN's own provider test gateways that run
 the same exhibits. It is loud wherever it's set — in the boot log:
 
@@ -5464,7 +5556,7 @@ From v0.60.0 each conformance finding is also captured as its own
 `conformance:` log line has it, never a body), bound to its call like the
 gateway's other observations. At `observe` each exchange is then closed by one
 `conformance.result` observation carrying its finding count, sent once its checks
-have run; a call on one of module 1's origination routes is one exchange here, so
+have run; a call on one of the gateway's `/scenario` test routes that originates is one exchange here, so
 one result counts the findings of all the legs it sent. At `observe` an exchange captures at most 32 findings on their own, and
 its result still counts them all (`"truncated": true`); a check dropped from a
 full queue makes the result `"incomplete": true`.
@@ -5517,7 +5609,7 @@ SMART token cache retain their existing behavior.
 
 Use an independent publication key per configured test service and a separate
 provider attribution-proof key. Replicas may share a service publication key; their
-process incarnations and sequence numbers remain distinct. A hosted operator can
-supply these settings through its existing secret materialization path, without
+process incarnations and sequence numbers remain distinct. For a gateway SHN runs
+for its own testing, SHN can supply these settings through its existing secret materialization path, without
 changing clinical routing or requiring participant configuration. Enrollment and
 retirement belong to the collector; retiring capture must preserve existing evidence.

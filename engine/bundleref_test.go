@@ -85,11 +85,8 @@ func TestPASIngressPayorReference_ResolvesInTheBundle(t *testing.T) {
 			payorCoverage("", payorRef(urnOrg)),
 			payorOrg(urnOrg, "", "00001"),
 			payorOrg(urnOrg, "payer-org", "00001")),
-		// A value that cannot be a fullUrl on another entry leaves the rest of
-		// the Bundle readable, as before the payor was resolved by fullUrl.
-		"an entry whose fullUrl is not a string": strings.Replace(payorBundle(
-			payorCoverage("", payorRef("Organization/payer-org")),
-			payorOrg("", "payer-org", "00001")), `{"resource":{"resourceType":"ServiceRequest"`, `{"fullUrl":7,"resource":{"resourceType":"ServiceRequest"`, 1),
+		// (An entry whose fullUrl is not a string is one the payor
+		// resolution cannot read: TestPASIngress_ThePayorRuleOverWhatCannotBeRead.)
 		// Members named like fullUrl and id in another case are not those
 		// members, and leave the Bundle readable.
 		"an entry with a differently cased fullUrl member": strings.Replace(payorBundle(

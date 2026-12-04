@@ -131,9 +131,10 @@ func (g *Gateway) attestAdaptiveQuestionnaire(ctx context.Context, r *http.Reque
 // the package fetch runs, PINNED to the line the package was fetched at (an adaptive round
 // that re-negotiated onto another line would fill at one line and be amended at another).
 // It returns the contained Questionnaire's top-level items the payer answered with, after
-// two fences: the answer must be a questionnaire-response Parameters (a package, a bare
-// Bundle, anything else is refused — a payer that ignores the op must not be mistaken for
-// one that answered it) and its QuestionnaireResponse must be about THIS patient.
+// two fences: the answer must be a QuestionnaireResponse, bare or in a Parameters under
+// exactly one of the answer names parseNextQuestionResponse reads (a package, a bare
+// Bundle, an answer under two names, anything else is refused — a payer that ignores the
+// op must not be mistaken for one that answered it) and it must be about THIS patient.
 func (g *Gateway) nextQuestionLeg(ctx context.Context, r *http.Request, res crdDtrResult, canonical string, reqQR []byte) (delivered []json.RawMessage, status int, msg string, err error) {
 	corr := g.cfg.CorrelationGen()
 	route, rerr := g.selectLegLine(res.recipient, "dtr-questionnaire-fetch", corr, relay.BuilderDTRNextQuestion)

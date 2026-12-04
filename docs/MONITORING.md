@@ -14,7 +14,7 @@ name a loopback address or the gateway does not start.
 | `GET /health` | The gateway is up and serving, and its version. It never reflects monitoring export. | Always on |
 | `GET`/`POST /internal/checks` | Probes of every outbound dependency, and the two monitoring checks | Always on; `CHECKS_TOKEN` for callers off the gateway's host |
 | `GET /internal/stats` | Exchange counts, outcomes and latency quantiles over the last 1, 5 and 60 minutes, per replica | Always on; access as for `/internal/checks` |
-| Access lines | One JSON line per exchange: each call from your own system on a Da Vinci ingress route or a module 1 origination route, and each leg from the network | Always on (standard error) |
+| Access lines | One JSON line per exchange: each call from your own system on a Da Vinci ingress route or a `/scenario` test route that originates, and each leg from the network | Always on (standard error) |
 | CloudWatch EMF | Exchange, backend, operational and validator-lane metrics, as EMF lines on standard output | `METRICS_SERVICE` |
 | OTLP push | The same metrics as OpenTelemetry instruments, with the Go runtime's and the process's, pushed to a Collector or a vendor | `OTEL_METRICS_EXPORTER=otlp` |
 | Prometheus pull | The same instruments, for a Prometheus server to scrape, on a listener of their own | `OTEL_METRICS_EXPORTER=prometheus` (or `otlp,prometheus`) |
@@ -34,12 +34,17 @@ valid, never changes it.
 
 Its `capability-declaration` check (from v1.1.0, with a registrar) says what your gateway's
 declaration of the legs it takes came to, and from v1.8.0, for a payer, of the request frames it
-serves. Its `status` is always `ok`, because a gateway that has not declared serves as before.
-`lastSuccess` is when the registrar stored it. For a holder founded with the network, the
-registrar stores only the request frames, and its legs stay those it was founded with. `lastError`
-says why it has not been: `failing` (being retried), `not-applied` (a `409`, not resent), or
-`registrar-takes-no-declaration` (a `404` or `405`, tried hourly). Neither is set before the
-first answer. The network's Hub refuses a marked leg when the list the registrar holds lacks it,
+serves, and from v1.18.0 of the token claims it understands. From v1.18.0 the gateway declares
+again every 6 hours while it runs, and the check states the latest round. Its `status` is always
+`ok`, because a gateway that has not declared serves as before. `lastSuccess` is when the
+registrar stored it, and moves with each renewal the registrar stores. For a holder founded with
+the network, the registrar stores only the request frames and token claims, and its legs stay
+those it was founded with. `lastError` says why the latest round has not been stored: `failing`
+(being retried until the next renewal), `not-applied` (a `409`, sent again at the next renewal
+from v1.18.0; before v1.18.0, not resent until the next start), or
+`registrar-takes-no-declaration` (a `404` or `405`, tried hourly). A round that has not been
+stored shows only `lastError`, not when an earlier round was. Neither is set before the first
+answer. The network's Hub refuses a marked leg when the list the registrar holds lacks it,
 so read this check if a provider reports that `422` for a leg your gateway should take.
 
 `GET /internal/checks` returns the newest run of the gateway's probes of its outbound
@@ -66,7 +71,7 @@ calls to your own system. It needs
 no setting and no metrics backend, and it carries no payload, no peer's identity and no
 identifier. Each replica counts for itself, in memory, from its start.
 
-A call on one of module 1's origination routes (`route` `scenario-*`) counts here, with its
+A call on one of the `/scenario` test routes that originates (`route` `scenario-*`) counts here, with its
 outcome, but adds no latency: it runs a flow of legs, some of which wait on a person, so its
 time is not one exchange's answer time. For the same reason it records no
 `shn.gateway.exchange.duration` (`ExchangeLatency`) and no
@@ -82,8 +87,8 @@ it each replica's base URL (`--url`, repeatable) and the `CHECKS_TOKEN` in a fil
 ## Access lines
 
 Every exchange writes one line to standard error, at every conformance level: each call
-from your own system on a Da Vinci ingress route, each call on one of module 1's
-origination routes (a `/scenario` route that builds and sends a request; `route` is
+from your own system on a Da Vinci ingress route, each call on one of the
+`/scenario` test routes that originates (a `/scenario` route that builds and sends a request; `route` is
 `scenario-*`, the route's path joined by `-`, such as `scenario-uc07-complete`), and each
 leg the gateway receives from the network. The local `/scenario` routes (`uc06/cancel`,
 `uc07/cancel`, `uc07/pending`, `reset`), `/health`, `/internal/*` and the gateway's other
@@ -112,8 +117,9 @@ it) and `sender` on an `inbound` line. The queries below count calls, answers, r
 and failures, with P50 and P95 latency, by party, direction and exchange, then refusals by
 rule and your own system's answers by party.
 
-**CloudWatch Logs Insights.** A hosted gateway's log group is `/shn-cloud/<tenant>`.
-These queries were run on a hosted gateway's log group.
+**CloudWatch Logs Insights.** Point these queries at the log group your gateway's standard
+error goes to. They were run on a gateway SHN runs for its own testing, whose log group is
+`/shn-cloud/<tenant>`.
 
 ```
 filter @message like "gateway: access: "
@@ -538,16 +544,17 @@ and `ConformanceFinding` for each `$validate` call and finding.
 
 Each `$validate` call and each finding adds one line wherever it happens. A
 leg that waits on a check also adds its `validate` stage line: a conformance
-check at `observe`, `structural` or `strict`, and, at every level, module 2's
-certification of a message it translates between IG lines
-(`TRANSLATE_IG_LINES`). From v1.12.0 a PAS 2.1 or 2.2 request Bundle read against
+check at `observe`, `structural` or `strict`, and, at every level, on a gateway SHN sets to
+translate for its own testing (`TRANSLATE_IG_LINES`, not offered to participants), the
+certification of a message it translates between IG lines. From v1.12.0 a PAS 2.1 or 2.2 request Bundle read against
 its profile is still one `$validate` call, but the payload a `validate.result` line
 describes is the copy the gateway sent its validator: the Bundle without that
 profile, each Claim declaring its Claim profile ([CONFIGURATION.md](CONFIGURATION.md),
-`TRANSLATE_IG_LINES`), and its `detail` is the validator's answer on that copy alone: it does
+`CONFORMANCE_ENFORCEMENT`), and its `detail` is the validator's answer on that copy alone: it does
 not include the request Bundle profile's own constraints, which the gateway reads itself and
-the check's finding includes. Module 2 also validates a DTR answer to learn its IG
-line, at every level, with no stage line of its own. With module 2 off, a leg
+the check's finding includes. A gateway set to translate also validates a DTR answer to learn
+its IG line, at every level, with no stage line of its own. With translation off, as on every
+participant's gateway, a leg
 at `none` makes no `$validate` call. Some lines are written on a timer whatever the
 traffic, and are not in these counts: `ActiveRequests`, two a minute, and the
 store pool, validator lane and operational gauges.

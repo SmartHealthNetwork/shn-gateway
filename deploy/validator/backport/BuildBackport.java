@@ -22,22 +22,26 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
-/** Replaces verified classes in two verified nested JARs without runtime overlays. */
+/**
+ * Replaces verified classes in two verified nested JARs, and the WAR's three Tomcat JARs with
+ * the pinned release that fixes their CRITICAL findings, without runtime overlays.
+ */
 public final class BuildBackport {
-    static final String JAR = "WEB-INF/lib/hapi-fhir-validation-8.12.0.jar";
+    static final String JAR = "WEB-INF/lib/hapi-fhir-validation-9.0.0.jar";
     static final String CLASS = "org/hl7/fhir/common/hapi/validation/validator/ValidatorWrapper";
-    static final String ARM_WAR_SHA = "d784462f9a5de7385c4f6b2fcfeec3d7d2316270d5bb2e6fb73cb6ed0c5de749";
-    static final String JAR_SHA = "d6ff8774a4de5dd2156d903e260ea3c1dc734f58b2bb759f3f249cb52bec7fd4";
-    static final String CLASS_SHA = "e7f50925b9703e25bf1ef1d461f22381ab8e1a3a28b990ab2ff0c6e83bdba4ce";
+    static final String ARM_WAR_SHA = "cec623d1a1b74b205dba0edb8b5009733949db750fcb4b14dbc148fa9648415d";
+    static final String JAR_SHA = "1d48499aa086c09c594f46cf6996dce3f81f4b78e534ad9b106b745bd279bb71";
+    static final String CLASS_SHA = "b7055a835c7fdae7b3e6834d63743b912394fa631feda3bde015c3f8ed1edf0c";
     static final String SOURCE_SHA = "5050c7693096e31a9f26c9fbd68c60780bd16db7fc51b404a2095e9b95568be0";
     // The validator's regex guard, from org.hl7.fhir.core 7.0.3, verbatim: the pins fail any
     // HAPI bump until someone looks, and a bump to core 7.0 or later deletes this backport.
-    static final String UTILITIES_JAR = "WEB-INF/lib/org.hl7.fhir.utilities-6.9.12.jar";
-    static final String UTILITIES_JAR_SHA = "f36f062e9cb561143691bf7908c6fb6ecbcefacda53e478fada82b1b534788eb";
+    static final String UTILITIES_JAR = "WEB-INF/lib/org.hl7.fhir.utilities-6.10.3.jar";
+    static final String UTILITIES_JAR_SHA = "d0f6d2f26182d28dfe7f9b222bdb79fc497a3d0439586ebb79016f4d6d44d91d";
     static final String REGEX_PACKAGE = "org/hl7/fhir/utilities/regex/";
     static final Map<String, String> REGEX_INPUT_CLASSES = new TreeMap<>(Map.of(
-            REGEX_PACKAGE + "RegexTimeout.class", "61ae2a5da8f8336cfd85a435a3baf1b1aca9ec876ff7f9691ca5cbe6a14b95ab",
-            REGEX_PACKAGE + "RegexTimeout$InterruptibleCharSequence.class", "73915b24697314c9c398a4912424c8b3f5bafef63a5bf38c142e4db774171cdd"));
+            REGEX_PACKAGE + "RegexTimeout.class", "d58dd272d3c578d9049526af48aaf58bbd0307e63a1c288c9fbe0a2f57eafb61",
+            REGEX_PACKAGE + "RegexTimeout$DeadlineCharSequence.class", "78a84b8498f3f3e20aaa689b80a522d771e2126ad035442bac5e9b37c6dfeba6",
+            REGEX_PACKAGE + "RegexTimeout$RegexTimeoutException.class", "6c06bc114dad3d09f17ef4c40f526ad0173fdae1adf3a77c438b8b91b09f07ca"));
     static final Map<String, String> REGEX_SOURCES = new TreeMap<>(Map.of(
             "upstream/RegexTimeout.java", "8372619facf152c831901c50ec3fe165e66047634bee039415ebcb7fb9cb43a0",
             "upstream/PrimitiveRegexes.java", "b0e595bf1ced4bc14fee48fa58bc4af8c3446b60c8a4d951a2ce3d93876b82c7"));
@@ -45,18 +49,35 @@ public final class BuildBackport {
             REGEX_PACKAGE + "PrimitiveRegexes$PrimitiveMatcher.class", REGEX_PACKAGE + "PrimitiveRegexes.class",
             REGEX_PACKAGE + "RegexTimeout$DeadlineCharSequence.class", REGEX_PACKAGE + "RegexTimeout$RegexTimeoutException.class",
             REGEX_PACKAGE + "RegexTimeout.class");
-    static final String COMPILER = "eclipse-temurin:21.0.11_10-jdk-jammy@sha256:dbfd085220ae632a0830166e443747d1ee89e9038d92e3b48c3e5e9d8292b9a7";
-    static final Map<String, String> PLATFORMS = Map.of(
-            "aarch64", "sha256:4cc4a72887c92db0128b0725443a80291171759f9731300c12a63403504f76c3",
-            "amd64", "sha256:ea0e59a081c886d919b177b7006ac02fbdc64e8ab7cae724e2afd62de42d6892");
+    // Tomcat: the HAPI FHIR 9.0.0 WAR bundles tomcat-embed-core, -el and -websocket 11.0.22,
+    // which carry CRITICAL findings; 11.0.25 fixes them. The three JARs come from Maven Central,
+    // fetched by the Dockerfile's ADD --checksum into tomcat/ beside this source, and are pinned here
+    // again: each removed JAR's bytes and each added JAR's bytes. Nothing else in the WAR changes but
+    // WEB-INF/classpath.idx, which names them.
+    static final String TOMCAT_FROM = "11.0.22", TOMCAT_TO = "11.0.25";
+    static final String CLASSPATH_INDEX = "WEB-INF/classpath.idx";
+    static final Map<String, String> TOMCAT_REPLACED = new TreeMap<>(Map.of(
+            tomcatEntry("core", TOMCAT_FROM), "78cd7cd7c104b6b87142c1b0bd902e1ce005b0245c3cefa8a06759148947200b",
+            tomcatEntry("el", TOMCAT_FROM), "1b34c33b858c141df36c501b4d809e68036c406bca3671a86facae297917c7de",
+            tomcatEntry("websocket", TOMCAT_FROM), "210e0c7ab194a76cc7283df0be365276091b042369dae125fb477828ba67e922"));
+    static final Map<String, String> TOMCAT = new TreeMap<>(Map.of(
+            tomcatEntry("core", TOMCAT_TO), "282b65b9fe43647b1459c0df11101f8599a58de5832075acff485c3705ba4894",
+            tomcatEntry("el", TOMCAT_TO), "5f84c660ff9a8f85b1c28e1ebe75bb2df486f2457d00257c823888a2e964a793",
+            tomcatEntry("websocket", TOMCAT_TO), "7d05c8cac38f39e2e0ac6e6d7d0920823372b3f9dc4fac53aaea96727107601a"));
+    static String tomcatEntry(String artifact, String version) { return "WEB-INF/lib/tomcat-embed-" + artifact + "-" + version + ".jar"; }
 
-    // On the 6.9.12 classes every row at a limit of 0 ms is red, and the two runaway rows stay green.
+    static final String COMPILER = "eclipse-temurin:21.0.13.1_2-jdk-jammy@sha256:d8f38a1b0dd10ea48bfdd161614157d29ef6154ca86371446dcd54cadcda8faf";
+    static final Map<String, String> PLATFORMS = Map.of(
+            "aarch64", "sha256:44a2a331382456047c7a13f948847fb434b6b00ac03f4dceb28362fa386855df",
+            "amd64", "sha256:7b175f5978be1490586b15feee7e1ae02bf683435ff0d5ecad2f0449938ea604");
+
+    // On the 6.10.3 classes every row at a limit of 0 ms is red, and the two runaway rows stay green.
     static final int REGEX_ROWS = 23, REGEX_ORIGINAL_FAILURES = 21;
 
     record SourceTuple(String platform, String child, String warHash, long size) {}
     static final Map<String, SourceTuple> SOURCES = Map.of(
-        "linux/arm64", new SourceTuple("linux/arm64", "sha256:4d59628d42b3556b2dcd274d26054a43ba53697ebdae0fd71e6a5475065ed22d", ARM_WAR_SHA, 388197072),
-        "linux/amd64", new SourceTuple("linux/amd64", "sha256:88489ad986f38d35ec0e216a0660db42cb55329275efdc5913dfe1d2f2afbe53", "a256639a442672571f948bb6502788ae5a93b2be92bf64cb7e97f7104ac3f678", 388197072));
+        "linux/arm64", new SourceTuple("linux/arm64", "sha256:7462b2c2a0576f4b5fd55848b61b00635bfefa1fd5cfdd787cab5f8f1aea8a43", ARM_WAR_SHA, 410012797),
+        "linux/amd64", new SourceTuple("linux/amd64", "sha256:ae7c5abd7b6c6c34af4142ba28b2ccf47509a2de62447a513a5561d88d41fa69", "f79f6554b54bb28917d6b0f00396c6eb3f312de1d919c0966176b7fc22f226b5", 410012797));
     static SourceTuple requireTuple(String platform, String child, String hash, long size) throws IOException {
         SourceTuple tuple = SOURCES.get(platform);
         if (tuple == null || !tuple.child().equals(child) || !tuple.warHash().equals(hash) || tuple.size() != size)
@@ -71,7 +92,7 @@ public final class BuildBackport {
 
     static void build(Path source, Path war, Path output, String sourcePlatform, String sourceChild, String compilerChild) throws Exception {
         if (!"Eclipse Adoptium".equals(System.getProperty("java.vendor"))
-                || !"21.0.11+10-LTS".equals(System.getProperty("java.runtime.version"))
+                || !"21.0.13.1+2-LTS".equals(System.getProperty("java.runtime.version"))
                 || !"Linux".equals(System.getProperty("os.name"))
                 || !PLATFORMS.containsKey(System.getProperty("os.arch"))) {
             throw new IllegalArgumentException("requires the pinned Linux Temurin compiler");
@@ -89,6 +110,7 @@ public final class BuildBackport {
                 || !REGEX_SOURCES.get("upstream/RegexTimeout.java").equals(stringField(manifest, "regex_timeout_source_sha256"))
                 || !REGEX_SOURCES.get("upstream/PrimitiveRegexes.java").equals(stringField(manifest, "primitive_regexes_source_sha256"))) throw new IOException("source provenance mismatch");
         Map<String, ZipEntry> members = entries(war);
+        requireLauncher(members, stringField(manifest, "launcher_class"));
         ZipEntry jarMember = members.get(JAR);
         if (jarMember == null || jarMember.getMethod() != ZipEntry.STORED) throw new IOException("expected stored validation JAR");
         ZipEntry utilitiesMember = members.get(UTILITIES_JAR);
@@ -180,11 +202,16 @@ public final class BuildBackport {
             if (!Arrays.equals(Files.readAllBytes(before), Files.readAllBytes(logs.resolve("characterization-regex.txt")))) throw new IOException("existing validation behavior changed under the regex backport");
             byte[] jarBytes = Files.readAllBytes(newJar), utilitiesBytes = Files.readAllBytes(newUtilities);
             Delta warDelta = new Delta(new TreeMap<>(Map.of(JAR, jarBytes, UTILITIES_JAR, utilitiesBytes)), Map.of(), Set.of());
-            rewrite(war, newWar, warDelta, true);
-            verifyDelta(war, newWar, warDelta);
+            Path backportWar = work.resolve("backport.war");
+            rewrite(war, backportWar, warDelta, true);
+            verifyDelta(war, backportWar, warDelta);
+            Delta tomcatDelta = tomcatDelta(source, backportWar);
+            rewrite(backportWar, newWar, tomcatDelta, false);
+            verifyDelta(backportWar, newWar, tomcatDelta);
+            requireOnlyPinnedTomcat(newWar);
             Map<String, String> provenance = new TreeMap<>();
             provenance.put("format", "validator-backport-v2");
-            provenance.put("upstream_image", "hapiproject/hapi@sha256:0ff86aac4c7bd13a1ee226444a70263bb46ed1c28ef543c30a44f865b80ca04e");
+            provenance.put("upstream_image", "hapiproject/hapi@sha256:08afec00897a5813b165ff2e8b03ca075986493518bd7a279b9f7c0b89de152f");
             provenance.put("hapi_source_platform", inputTuple.platform()); provenance.put("hapi_source_child", inputTuple.child());
             provenance.put("input_war_size", Long.toString(inputTuple.size()));
             provenance.put("input_war_sha256", inputTuple.warHash()); provenance.put("input_jar_sha256", JAR_SHA);
@@ -202,6 +229,9 @@ public final class BuildBackport {
             provenance.put("classpath_sha256", hash((String.join("\n", classpath) + "\n").getBytes(StandardCharsets.UTF_8)));
             provenance.put("java_class_major", "61"); provenance.put("changed_war_entry", JAR); provenance.put("changed_jar_entry", CLASS + ".class");
             provenance.put("changed_utilities_war_entry", UTILITIES_JAR);
+            provenance.put("replaced_tomcat_jars_sha256", classesIdentity(TOMCAT_REPLACED));
+            provenance.put("tomcat_jars_sha256", classesIdentity(TOMCAT));
+            provenance.put("changed_classpath_index_entry", CLASSPATH_INDEX);
             provenance.put("output_class_sha256", hash(patchedClass)); provenance.put("output_jar_sha256", hash(jarBytes));
             provenance.put("output_utilities_jar_sha256", hash(utilitiesBytes));
             Map<String, String> regexHashes = new TreeMap<>();
@@ -212,8 +242,8 @@ public final class BuildBackport {
             key.keySet().removeIf(k -> k.startsWith("output_"));
             provenance.put("build_key", hash(json(key).getBytes(StandardCharsets.UTF_8)));
             Files.createDirectory(output);
-            Files.copy(newWar, output.resolve("main.war")); Files.copy(newJar, output.resolve("hapi-fhir-validation-8.12.0.jar"));
-            Files.copy(newUtilities, output.resolve("org.hl7.fhir.utilities-6.9.12.jar"));
+            Files.copy(newWar, output.resolve("main.war")); Files.copy(newJar, output.resolve("hapi-fhir-validation-9.0.0.jar"));
+            Files.copy(newUtilities, output.resolve("org.hl7.fhir.utilities-6.10.3.jar"));
             Files.writeString(output.resolve("provenance.json"), json(provenance));
             Files.writeString(output.resolve("classpath.sha256"), String.join("\n", classpath) + "\n");
             copyTree(logs, output.resolve("evidence"));
@@ -257,7 +287,7 @@ public final class BuildBackport {
         for (var entry : classes.entrySet()) requireClass(entry.getValue(), entry.getKey().replaceAll("\\.class$", ""));
         return classes;
     }
-    /** The 7.0.3 class set exactly: a 6.9.12 class it no longer has goes, one it adds comes. */
+    /** The 7.0.3 class set exactly: a 6.10.3 class it no longer has would go (none does), one it adds comes. */
     static Delta regexDelta(Map<String, byte[]> classes) {
         Map<String, byte[]> replaced = new TreeMap<>(), added = new TreeMap<>();
         Set<String> removed = new TreeSet<>(REGEX_INPUT_CLASSES.keySet());
@@ -328,9 +358,67 @@ public final class BuildBackport {
                     || !expected.equals(pool[name])) throw new IOException("unexpected class identity");
         }
     }
-    /** What one archive rewrite changes; added entries follow every original entry, in name order. */
-    record Delta(Map<String, byte[]> replaced, Map<String, byte[]> added, Set<String> removed) {
+    /**
+     * The Tomcat swap on the backported WAR: each pinned 11.0.22 JAR becomes the pinned 11.0.25 JAR
+     * at the same place in the archive, stored as before, and classpath.idx names the new ones where
+     * it named the old, line for line. The place matters: the launcher reads nested JARs in archive
+     * order, and Tomcat's servlet classes must stay ahead of WEB-INF/lib-provided's servlet API jar.
+     */
+    static Delta tomcatDelta(Path source, Path war) throws Exception {
+        Map<String, ZipEntry> members = entries(war);
+        for (var entry : TOMCAT_REPLACED.entrySet()) {
+            ZipEntry member = members.get(entry.getKey());
+            if (member == null || member.getMethod() != ZipEntry.STORED) throw new IOException("expected stored " + entry.getKey());
+            requireHash(member(war, entry.getKey()), entry.getValue());
+        }
+        Map<String, Rename> renamed = new TreeMap<>();
+        for (String artifact : List.of("core", "el", "websocket")) {
+            String to = tomcatEntry(artifact, TOMCAT_TO);
+            byte[] bytes = Files.readAllBytes(source.resolve("tomcat").resolve(Path.of(to).getFileName().toString()));
+            requireHash(bytes, TOMCAT.get(to));
+            renamed.put(tomcatEntry(artifact, TOMCAT_FROM), new Rename(to, bytes));
+        }
+        String index = new String(member(war, CLASSPATH_INDEX), StandardCharsets.UTF_8);
+        for (String artifact : List.of("core", "el", "websocket")) {
+            String from = "- \"" + tomcatEntry(artifact, TOMCAT_FROM) + "\"\n", to = "- \"" + tomcatEntry(artifact, TOMCAT_TO) + "\"\n";
+            if (index.indexOf(from) < 0 || index.indexOf(from) != index.lastIndexOf(from)) throw new IOException("classpath.idx does not name " + tomcatEntry(artifact, TOMCAT_FROM) + " once");
+            index = index.replace(from, to);
+        }
+        return new Delta(Map.of(CLASSPATH_INDEX, index.getBytes(StandardCharsets.UTF_8)), Map.of(), Set.of(), renamed);
+    }
+    /**
+     * The WAR carries exactly the pinned Tomcat JARs, stored, ahead of every WEB-INF/lib-provided JAR
+     * in archive order, and classpath.idx names exactly them.
+     */
+    static void requireOnlyPinnedTomcat(Path war) throws Exception {
+        Map<String, ZipEntry> members = entries(war);
+        List<String> order = new ArrayList<>(members.keySet());
+        int firstProvided = order.size();
+        for (int i = 0; i < order.size(); i++) if (order.get(i).startsWith("WEB-INF/lib-provided/")) { firstProvided = i; break; }
+        for (String name : TOMCAT.keySet()) if (order.indexOf(name) > firstProvided) throw new IOException("pinned Tomcat JAR after a lib-provided JAR " + name);
+        for (String name : members.keySet()) if (name.contains("tomcat-embed-") && !TOMCAT.containsKey(name)) throw new IOException("unpinned Tomcat entry " + name);
+        for (var entry : TOMCAT.entrySet()) {
+            ZipEntry member = members.get(entry.getKey());
+            if (member == null || member.getMethod() != ZipEntry.STORED) throw new IOException("pinned Tomcat JAR missing or not stored " + entry.getKey());
+            requireHash(member(war, entry.getKey()), entry.getValue());
+        }
+        List<String> named = new ArrayList<>();
+        for (String line : new String(member(war, CLASSPATH_INDEX), StandardCharsets.UTF_8).split("\n")) if (line.contains("tomcat-embed-")) named.add(line);
+        List<String> wanted = new ArrayList<>();
+        for (String name : TOMCAT.keySet()) wanted.add("- \"" + name + "\"");
+        if (!new TreeSet<>(named).equals(new TreeSet<>(wanted)) || named.size() != wanted.size()) throw new IOException("classpath.idx names Tomcat JARs " + named);
+    }
+    /** A renamed member: its new name and bytes, written at the old member's place with its method. */
+    record Rename(String to, byte[] bytes) {}
+    /**
+     * What one archive rewrite changes. Added entries follow every original entry, in name order;
+     * a renamed entry keeps its member's place in the local records and the central directory.
+     */
+    record Delta(Map<String, byte[]> replaced, Map<String, byte[]> added, Set<String> removed, Map<String, Rename> renamed) {
+        Delta(Map<String, byte[]> replaced, Map<String, byte[]> added, Set<String> removed) { this(replaced, added, removed, Map.of()); }
         static Delta of(String target, byte[] bytes) { return new Delta(Map.of(target, bytes), Map.of(), Set.of()); }
+        /** The name an original member has after the rewrite. */
+        String after(String name) { Rename r = renamed.get(name); return r == null ? name : r.to(); }
     }
     static void replace(Path input, Path output, String target, byte[] bytes, boolean stored) throws IOException {
         rewrite(input, output, Delta.of(target, bytes), stored);
@@ -339,6 +427,14 @@ public final class BuildBackport {
         Map<String, ZipEntry> members = entries(input);
         Map<String, byte[]> serialized = new TreeMap<>(delta.replaced());
         serialized.putAll(delta.added());
+        Map<String, String> renamedFrom = new TreeMap<>();
+        for (var rename : delta.renamed().entrySet()) {
+            String from = rename.getKey(), to = rename.getValue().to();
+            if (!members.containsKey(from)) throw new IOException("missing rename source " + from);
+            if (members.containsKey(to) || serialized.containsKey(to) || renamedFrom.containsKey(to)) throw new IOException("rename target already present " + to);
+            if (delta.replaced().containsKey(from) || delta.removed().contains(from)) throw new IOException("renamed member also replaced or removed " + from);
+            serialized.put(to, rename.getValue().bytes()); renamedFrom.put(to, from);
+        }
         for (String target : delta.replaced().keySet()) {
             ZipEntry old = members.get(target);
             if (old == null) throw new IOException("missing replacement target " + target);
@@ -355,7 +451,8 @@ public final class BuildBackport {
                     ZipEntry changed = new ZipEntry(entry.getKey());
                     byte[] bytes = entry.getValue();
                     changed.setTimeLocal(LocalDateTime.of(2000, 1, 1, 0, 0));
-                    changed.setMethod(members.containsKey(entry.getKey()) ? members.get(entry.getKey()).getMethod() : ZipEntry.DEFLATED);
+                    String origin = renamedFrom.getOrDefault(entry.getKey(), entry.getKey());
+                    changed.setMethod(members.containsKey(origin) ? members.get(origin).getMethod() : ZipEntry.DEFLATED);
                     CRC32 crc = new CRC32(); crc.update(bytes);
                     changed.setSize(bytes.length); changed.setCrc(crc.getValue());
                     zip.putNextEntry(changed); zip.write(bytes); zip.closeEntry();
@@ -379,8 +476,9 @@ public final class BuildBackport {
                     long finish = i+1 == localOrder.size() ? layout.offset() : u32(layout.headers().get(localOrder.get(i+1)),42);
                     if (finish <= begin) throw new IOException("overlapping local ZIP records");
                     if (delta.removed().contains(name)) continue;
-                    positions.put(name,out.position());
-                    if (serialized.containsKey(name)) copySerialized(one,out,replacement,serializedOrder,name);
+                    String now = delta.after(name);
+                    positions.put(now,out.position());
+                    if (serialized.containsKey(now)) copySerialized(one,out,replacement,serializedOrder,now);
                     else copyRange(from,out,begin,finish-begin);
                 }
                 for (String name : delta.added().keySet().stream().sorted().toList()) {
@@ -388,8 +486,8 @@ public final class BuildBackport {
                     copySerialized(one,out,replacement,serializedOrder,name);
                 }
                 long directory = out.position();
-                List<String> central = new ArrayList<>(layout.headers().keySet());
-                central.removeAll(delta.removed());
+                List<String> central = new ArrayList<>();
+                for (String name : layout.headers().keySet()) if (!delta.removed().contains(name)) central.add(delta.after(name));
                 central.addAll(new TreeSet<>(delta.added().keySet()));
                 for (String name : central) {
                     byte[] header = (serialized.containsKey(name) ? replacement.headers().get(name) : layout.headers().get(name)).clone();
@@ -429,23 +527,28 @@ public final class BuildBackport {
     }
     static void verifyDelta(Path original, Path patched, Delta delta) throws IOException {
         Map<String, ZipEntry> before = entries(original), after = entries(patched);
-        List<String> expectedOrder = new ArrayList<>(before.keySet());
-        expectedOrder.removeAll(delta.removed());
+        List<String> expectedOrder = new ArrayList<>();
+        Map<String, String> renamedFrom = new TreeMap<>();
+        for (String name : before.keySet()) if (!delta.removed().contains(name)) {
+            expectedOrder.add(delta.after(name));
+            if (delta.renamed().containsKey(name)) renamedFrom.put(delta.after(name), name);
+        }
         expectedOrder.addAll(new TreeSet<>(delta.added().keySet()));
         if (!expectedOrder.equals(new ArrayList<>(after.keySet()))) throw new IOException("ZIP entry set/order changed");
         Map<String, byte[]> oldHeaders = centralMetadata(original), newHeaders = centralMetadata(patched);
-        for (String name : expectedOrder) if (before.containsKey(name) && !delta.replaced().containsKey(name) && !Arrays.equals(oldHeaders.get(name), newHeaders.get(name)))
+        for (String name : expectedOrder) if (before.containsKey(name) && !delta.replaced().containsKey(name) && !renamedFrom.containsKey(name) && !Arrays.equals(oldHeaders.get(name), newHeaders.get(name)))
             throw new IOException("raw central ZIP metadata changed " + name);
         try (ZipFile a = new ZipFile(original.toFile()); ZipFile b = new ZipFile(patched.toFile())) {
             if (!java.util.Objects.equals(a.getComment(), b.getComment())) throw new IOException("archive comment changed");
             for (String name : expectedOrder) {
-                ZipEntry old = before.get(name), now = after.get(name);
+                ZipEntry old = before.get(renamedFrom.getOrDefault(name, name)), now = after.get(name);
                 byte[] expected = delta.replaced().containsKey(name) ? delta.replaced().get(name)
-                        : delta.added().containsKey(name) ? delta.added().get(name) : a.getInputStream(old).readAllBytes();
+                        : delta.added().containsKey(name) ? delta.added().get(name)
+                        : renamedFrom.containsKey(name) ? delta.renamed().get(renamedFrom.get(name)).bytes() : a.getInputStream(old).readAllBytes();
                 if (!Arrays.equals(expected, b.getInputStream(now).readAllBytes())) throw new IOException("entry bytes changed " + name);
                 if (old == null) continue;
                 if (old.getMethod() != now.getMethod()) throw new IOException("compression method changed " + name);
-                if (!delta.replaced().containsKey(name) && (old.getTime() != now.getTime()
+                if (!delta.replaced().containsKey(name) && !renamedFrom.containsKey(name) && (old.getTime() != now.getTime()
                         || !java.util.Objects.equals(old.getComment(), now.getComment()) || !Arrays.equals(old.getExtra(), now.getExtra()))) {
                     throw new IOException("entry metadata changed " + name);
                 }
@@ -494,6 +597,13 @@ public final class BuildBackport {
     }
     static int u16(byte[] b, int p) { return (b[p]&255) | ((b[p+1]&255)<<8); }
     static long u32(byte[] b, int p) { return Integer.toUnsignedLong((b[p]&255) | ((b[p+1]&255)<<8) | ((b[p+2]&255)<<16) | ((b[p+3]&255)<<24)); }
+    /** Every image starts the WAR with the launcher the manifest names: the WAR must carry that class. */
+    static void requireLauncher(Map<String, ZipEntry> members, String launcher) throws IOException {
+        if (!launcher.matches("[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9_]*"))
+            throw new IOException("launcher_class is not a class name: " + launcher);
+        if (!members.containsKey(launcher.replace('.', '/') + ".class"))
+            throw new IOException("the pinned WAR has no launcher class " + launcher);
+    }
     static String stringField(String json, String key) throws IOException {
         var matcher = java.util.regex.Pattern.compile("\"" + java.util.regex.Pattern.quote(key) + "\"\\s*:\\s*\"([^\"\\\\]*)\"").matcher(json);
         if (!matcher.find()) throw new IOException("missing provenance field " + key);

@@ -73,6 +73,11 @@ type levelPayer struct {
 	// token before the envelope is sealed and the token signed, so the token
 	// is still the Framework's and binds the sealed bytes.
 	restate func(m *shnsdk.Metadata, tok *shnsdk.Token)
+	// claim, when set, is the contract token each leg's request frame claims:
+	// the line the requester's gateway routed the leg at (atPASLine).
+	claim string
+	// records, when set, collects this gateway's exchange record of each leg.
+	records *exchangeRecords
 	// mu guards findings and skipped: at observe a queued check reports from a
 	// worker as well as from the leg's goroutine.
 	mu sync.Mutex
@@ -194,6 +199,12 @@ func (p *levelPayer) sendAs(t *testing.T, leg, operation string, body []byte, su
 	if operation != "" {
 		headers = map[string]string{shnsdk.FrameHeaderOperation: operation}
 	}
+	if p.claim != "" {
+		if headers == nil {
+			headers = map[string]string{}
+		}
+		headers[shnsdk.FrameHeaderContractVersion] = p.claim
+	}
 	return p.sendFramed(t, leg, headers, body, subject)
 }
 
@@ -285,7 +296,7 @@ func (p *levelPayer) sendFramed(t *testing.T, leg string, headers map[string]str
 	if err != nil {
 		t.Fatalf("decode response leg: %v", err)
 	}
-	return payerAnswer{status: hdr.Status, body: answer, framed: true, corr: corr, header: rec.Result().Header, name: answerEnv.Metadata.TransactionType, meta: answerEnv.Metadata, contentType: hdr.Headers["Content-Type"]}
+	return payerAnswer{status: hdr.Status, body: answer, framed: true, corr: corr, header: rec.Result().Header, name: answerEnv.Metadata.TransactionType, meta: answerEnv.Metadata, contentType: hdr.Headers["Content-Type"], frame: hdr.Headers}
 }
 
 // content returns the content-rule findings recorded, as rule/decision.

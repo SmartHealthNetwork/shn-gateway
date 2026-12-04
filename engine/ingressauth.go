@@ -12,8 +12,9 @@
 // carrying its kid so any replica behind the same store can resolve the verification
 // key. The no-DSN default store is one process-local key (a restart makes clients
 // re-fetch), which is correct only at a single reachable instance — New says so once
-// in the log at boot. The client_assertion jti is one-time-use through the ReplayStore,
-// so the guard holds across replicas behind a shared store as well.
+// in the log at boot. The client_assertion jti, and the jti of a client's direct
+// bearer, are one-time-use through the ReplayStore, so the guard holds across
+// replicas behind a shared store as well.
 //
 // These routes are PUBLIC once cloud exposure lands — no debug surface,
 // return generic errors — never raw JWT/crypto detail in a response body.
@@ -26,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,7 +88,7 @@ type ingressAuthServer struct {
 	clients map[string]IngressClientRegistration // client_id → registration
 	pubKeys map[string]any                       // client_id → *ecdsa/*rsa PublicKey
 	keys    IngressKeyStore                      // signs issued bearers; resolves kid → public key
-	replay  ReplayStore                          // one-time-use on the ASSERTION jti (ReplayScopeIngressJTI)
+	replay  ReplayStore                          // one-time-use on the assertion's and the direct bearer's jti (ReplayScopeIngressJTI)
 	now     func() time.Time
 	// storeErr counts a shared-state store failure (Config.StoreErrorMetric, via
 	// Gateway.noteStoreError). Set by New; nil in a bare-constructed server, and
@@ -473,144 +475,224 @@ func (s *ingressAuthServer) verifyBearerScope(r *http.Request) (client, scope st
 	return client, scope, true, false
 }
 
-// audUnder reports whether aud is the config base itself or a path strictly under it.
-// PATH-BOUNDARY-SAFE: the base+"/" check rejects the suffix-of-authority bypass — for
-// base "https://x:8080", aud "https://x:8080.evil.com/y" must NOT pass (a naive
-// strings.HasPrefix(aud, base) would let it through). Empty aud never passes.
-// FR-G28 UDAP B2B.
-func audUnder(aud, base string) bool {
-	return aud != "" && (aud == base || strings.HasPrefix(aud, base+"/"))
+// audNamesCall reports whether aud is the URL r calls: the config-pinned base
+// (never r.Host) plus the request's path, as the CDS Hooks client JWT names the
+// service it invokes. Never a prefix: an aud naming one route is no
+// credential at another. The two paths are compared with every percent-escape
+// decoded but those that change what the path names (canonicalAudPath), so
+// "/Claim/$submit" and "/Claim/%24submit" are one URL and "/a%2Fb" and "/a/b"
+// are two.
+func (s *ingressAuthServer) audNamesCall(aud string, r *http.Request) bool {
+	rest, ok := strings.CutPrefix(aud, s.baseURL)
+	if !ok || !strings.HasPrefix(rest, "/") {
+		return false
+	}
+	want, ok := canonicalAudPath(r.URL.EscapedPath())
+	if !ok {
+		return false
+	}
+	got, ok := canonicalAudPath(rest)
+	return ok && got == want
+}
+
+// canonicalAudPath is p with each percent-escape decoded, except one of a byte
+// that would change the path's structure ("/", "?", "#" or "%"), which stays
+// escaped in upper case. A literal "?" or "#" stays as it is, so an aud with a
+// query or fragment never equals a request path. ok is false for a malformed
+// escape.
+func canonicalAudPath(p string) (string, bool) {
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		if p[i] != '%' {
+			b.WriteByte(p[i])
+			continue
+		}
+		if i+2 >= len(p) {
+			return "", false
+		}
+		v, err := strconv.ParseUint(p[i+1:i+3], 16, 8)
+		if err != nil {
+			return "", false
+		}
+		switch c := byte(v); c {
+		case '/', '?', '#', '%':
+			fmt.Fprintf(&b, "%%%02X", c)
+		default:
+			b.WriteByte(c)
+		}
+		i += 2
+	}
+	return b.String(), true
 }
 
 // verifyDirectBearer implements the UDAP B2B direct-bearer path: a
-// CONFIG-registered
-// client's self-signed private_key_jwt presented DIRECTLY as the Authorization bearer (the
-// form br-provider's BFF sends), verified per-call against the registered key. Distinct
-// from verifyBearer (the gateway's OWN ephemeral ES384 bearer); the two are token-shape
-// DISJOINT (an issued bearer carries no iss), so the OR in ingressAuthOK cannot fail open.
-// It touches no shared store, so it keeps answering through a key-store outage.
-// Authority is edge-only (never reaches authorize()); org-level TPO. Each route
-// takes its own scope on both paths: a provider's (routeScopeRefused), a
-// payer's Task routes one that permits creating a Task (ingressScopeRefused). A
-// registered client implicitly gains both auth modes.
-func (s *ingressAuthServer) verifyDirectBearer(r *http.Request) (string, bool) {
-	client, _, ok := s.verifyDirectBearerScope(r)
-	return client, ok
+// CONFIG-registered client's self-signed private_key_jwt presented DIRECTLY as
+// the Authorization bearer (the form a CDS Hooks client JWT takes, and the one
+// br-provider's BFF sends on each CDS call, minted for that call), verified
+// against the registered key. Distinct from verifyBearer (the gateway's OWN
+// ephemeral ES384 bearer); the two are token-shape DISJOINT (an issued bearer
+// carries no iss), so the OR in ingressAuthGrant cannot fail open. Its aud must
+// be the URL called and its jti is single-use, so it touches the replay
+// store: an outage of that store is unavailable, never a refusal of the
+// credential. Authority is edge-only (never reaches authorize()); org-level
+// TPO. Each route takes its own scope on both paths: a provider's
+// (routeScopeRefused), a payer's Task routes one that permits creating a Task
+// (ingressScopeRefused). A registered client implicitly gains both auth modes.
+func (s *ingressAuthServer) verifyDirectBearer(r *http.Request) (client string, ok, unavailable bool) {
+	client, _, ok, unavailable = s.verifyDirectBearerScope(r)
+	return client, ok, unavailable
 }
 
 // verifyDirectBearerScope is verifyDirectBearer with the scope set the token
 // states, kept, as the token endpoint would grant it, only when the client's
 // registration allows every scope in it ("" otherwise): a client cannot grant
 // itself a scope its registration does not.
-func (s *ingressAuthServer) verifyDirectBearerScope(r *http.Request) (client, scope string, ok bool) {
-	client, claims, ok := s.verifyDirectBearerClaims(r)
+func (s *ingressAuthServer) verifyDirectBearerScope(r *http.Request) (client, scope string, ok, unavailable bool) {
+	client, claims, ok, unavailable := s.verifyDirectBearerClaims(r)
 	if !ok {
-		return "", "", false
+		return "", "", false, unavailable
 	}
 	if stated, _ := claims["scope"].(string); stated != "" {
 		if granted, allowed := grantScope(stated, s.clients[client].Scopes); allowed {
 			scope = granted
 		}
 	}
-	return client, scope, true
+	return client, scope, true, false
 }
 
 // verifyDirectBearerNamed is verifyDirectBearerScope with whether the token
 // names a scope at all: a direct bearer that names none is told apart from one
 // whose stated scope its registration does not allow, which is granted none
 // (providerIngressGrant).
-func (s *ingressAuthServer) verifyDirectBearerNamed(r *http.Request) (client, scope string, named, ok bool) {
-	client, claims, ok := s.verifyDirectBearerClaims(r)
+func (s *ingressAuthServer) verifyDirectBearerNamed(r *http.Request) (client, scope string, named, ok, unavailable bool) {
+	client, claims, ok, unavailable := s.verifyDirectBearerClaims(r)
 	if !ok {
-		return "", "", false, false
+		return "", "", false, false, unavailable
 	}
 	claim, present := claims["scope"]
 	stated, isString := claim.(string)
 	if !present || (isString && stated == "") {
-		return client, "", false, true
+		return client, "", false, true, false
 	}
 	if !isString {
 		// A scope claim that is not a string names a scope this gateway
 		// cannot read: granted none.
-		return client, "", true, true
+		return client, "", true, true, false
 	}
 	if granted, allowed := grantScope(stated, s.clients[client].Scopes); allowed {
 		scope = granted
 	}
-	return client, scope, true, true
+	return client, scope, true, true, false
+}
+
+// directBearerOutcome is one call's verification of the direct bearer it
+// carries, kept on the call (ingressCaller) so a handler that asks again on
+// the same call is answered the same, and the token's single-use jti is
+// recorded once for the call it authenticates.
+type directBearerOutcome struct {
+	raw             string
+	client          string
+	claims          jwt.MapClaims
+	ok, unavailable bool
 }
 
 // verifyDirectBearerClaims is verifyDirectBearer with the token's verified
-// claims.
-func (s *ingressAuthServer) verifyDirectBearerClaims(r *http.Request) (string, jwt.MapClaims, bool) {
+// claims. A call is verified once: a second ask on the same call, with the
+// same token, is answered from the first (directBearerOutcome).
+func (s *ingressAuthServer) verifyDirectBearerClaims(r *http.Request) (string, jwt.MapClaims, bool, bool) {
 	raw, present := bearerToken(r.Header.Get("Authorization"))
 	if !present {
-		return "", nil, false
+		return "", nil, false, false
 	}
+	caller := ingressCallerOf(r.Context())
+	if caller != nil && caller.direct != nil && caller.direct.raw == raw {
+		d := caller.direct
+		return d.client, d.claims, d.ok, d.unavailable
+	}
+	client, claims, ok, unavailable := s.checkDirectBearer(r, raw)
+	if caller != nil {
+		caller.direct = &directBearerOutcome{raw: raw, client: client, claims: claims, ok: ok, unavailable: unavailable}
+	}
+	return client, claims, ok, unavailable
+}
 
+// checkDirectBearer verifies raw, the direct bearer r carries, and records its
+// jti as spent once every other check has passed: a token refused for any
+// other reason spends nothing.
+func (s *ingressAuthServer) checkDirectBearer(r *http.Request, raw string) (string, jwt.MapClaims, bool, bool) {
 	// Peek iss (unverified) → select the registered key + alg. An issued ephemeral bearer
 	// has no iss, so it fails here — keeping the two paths disjoint.
 	var unv jwt.MapClaims
 	if _, _, err := jwt.NewParser().ParseUnverified(raw, &unv); err != nil {
-		return "", nil, false
+		return "", nil, false, false
 	}
 	clientID, _ := unv["iss"].(string)
 	if clientID == "" {
-		return "", nil, false
+		return "", nil, false, false
 	}
 	reg, ok := s.clients[clientID]
 	pub := s.pubKeys[clientID]
 	if !ok || pub == nil {
-		return "", nil, false
+		return "", nil, false, false
 	}
 
-	// alg PINNED to the registration (no alg confusion); exp required; signature vs the
-	// registered key. aud is NOT checked by the parser (jwt.WithAudience is exact-match and
-	// br-provider's aud varies per endpoint) — audUnder below does the path-boundary pin.
+	// alg PINNED to the registration (no alg confusion, and never "none"); exp
+	// required; signature vs the registered key. aud is checked below against
+	// the URL called (audNamesCall), which the parser's WithAudience cannot.
+	now := s.now()
 	claims := jwt.MapClaims{}
 	if _, err := jwt.NewParser(
 		jwt.WithValidMethods([]string{reg.Alg}),
 		jwt.WithExpirationRequired(),
 		jwt.WithTimeFunc(s.now),
 	).ParseWithClaims(raw, claims, func(*jwt.Token) (any, error) { return pub, nil }); err != nil {
-		return "", nil, false
+		return "", nil, false, false
 	}
 	// sub is OPTIONAL: br-provider's CDS client JWT omits it (verified against the real
 	// token — it emits iss/aud/exp/iat/jti only). RFC 7523 client auth identifies the
 	// client by iss, which we verify against the REGISTERED key; an absent sub is accepted,
 	// but a PRESENT sub that differs from iss is rejected (no identity confusion).
 	if sub, present := claims["sub"].(string); present && sub != clientID {
-		return "", nil, false
+		return "", nil, false, false
 	}
-	// aud path-boundary-pinned to the config base (never r.Host). At least one aud entry
-	// must be the base or a path under it.
+	// aud: one entry must be exactly the URL called.
 	auds, err := claims.GetAudience()
 	if err != nil {
-		return "", nil, false
+		return "", nil, false, false
 	}
-	audOK := false
-	for _, a := range auds {
-		if audUnder(a, s.baseURL) {
-			audOK = true
-			break
-		}
-	}
-	if !audOK {
-		return "", nil, false
+	if !slices.ContainsFunc(auds, func(a string) bool { return s.audNamesCall(a, r) }) {
+		return "", nil, false, false
 	}
 	// exp capped to <= now + maxAssertionLifetime (same as the assertion path).
 	expTime, err := claims.GetExpirationTime()
-	if err != nil || expTime == nil || expTime.Time.After(s.now().Add(maxAssertionLifetime)) {
-		return "", nil, false
+	if err != nil || expTime == nil || expTime.Time.After(now.Add(maxAssertionLifetime)) {
+		return "", nil, false, false
 	}
-	// jti PRESENCE required but NOT one-time-use: a presented bearer is reusable within its
-	// exp, matching the replayable issued bearer (single-use would wedge
-	// br-provider's discovery-GET-then-hook-POST with one JWT and buys no security over the
-	// existing replayable-bearer posture).
-	if jtiVal, _ := claims["jti"].(string); jtiVal == "" {
-		return "", nil, false
+	jtiVal, _ := claims["jti"].(string)
+	if jtiVal == "" {
+		return "", nil, false, false
 	}
-	return clientID, claims, true
+	// An over-long jti is refused as the credential it is, before the store is
+	// asked: one would read as a store outage on a healthy database
+	// (MaxReplayKeyBytes).
+	if len(jtiVal) > MaxReplayKeyBytes {
+		return "", nil, false, false
+	}
+	// jti single-use per client, through the replay store the client assertion's
+	// jti is recorded in (ReplayScopeIngressJTI: both are the client's own
+	// self-signed JWTs at this ingress), for at least the token's whole valid
+	// life (ingressJTIWindow >= maxAssertionLifetime). A record that could not be
+	// confirmed is unavailable, never a refusal of the credential; as at the
+	// token endpoint, the client's retry carries a fresh token.
+	replayed, rerr := s.replay.CheckAndRecord(ReplayScopeIngressJTI, clientID, jtiVal, now, now.Add(ingressJTIWindow))
+	if rerr != nil {
+		s.noteStoreError(storeErrReplay)
+		return "", nil, false, true
+	}
+	if replayed {
+		return "", nil, false, false
+	}
+	return clientID, claims, true, false
 }
 
 func (s *ingressAuthServer) handleSmartConfig(w http.ResponseWriter, r *http.Request) {

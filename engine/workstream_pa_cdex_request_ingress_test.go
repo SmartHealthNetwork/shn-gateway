@@ -1032,10 +1032,12 @@ func TestCDexRequestIngress_ScopeAtEveryLevelAndEveryCredential(t *testing.T) {
 			wantReasonInAnswer(t, xr, rec.Body.String())
 		})
 	}
-	direct := func(scope string) string {
+	// direct is the payer's system's own signed bearer for one call to path: its
+	// aud is the URL called.
+	direct := func(scope, path string) string {
 		now := ingressFixedClock()()
 		cdexRequestJTI++
-		claims := jwt.MapClaims{"iss": "payer-system", "aud": testIngressBaseURL + providerBasePath("nobody"), "jti": fmt.Sprintf("d-%d", cdexRequestJTI),
+		claims := jwt.MapClaims{"iss": "payer-system", "aud": testIngressBaseURL + path, "jti": fmt.Sprintf("d-%d", cdexRequestJTI),
 			"iat": now.Unix(), "exp": now.Add(time.Minute).Unix()}
 		if scope != "" {
 			claims["scope"] = scope
@@ -1043,20 +1045,20 @@ func TestCDexRequestIngress_ScopeAtEveryLevelAndEveryCredential(t *testing.T) {
 		return mintAssertion(t, priv, jwt.SigningMethodES384, claims)
 	}
 	for name, row := range map[string]struct {
-		bearer func(g *Gateway) string
+		bearer func(g *Gateway, path string) string
 		status int
 		rule   string
 	}{
 		// Past the scope, the base names no provider: routing.
-		"a direct bearer stating the scope":     {func(*Gateway) string { return direct(TaskWriteScope) }, http.StatusUnprocessableEntity, RefusalRouting},
-		"a direct bearer stating none":          {func(*Gateway) string { return direct("") }, http.StatusForbidden, RefusalAuthority},
-		"a direct bearer stating another scope": {func(*Gateway) string { return direct(ingressScope) }, http.StatusForbidden, RefusalAuthority},
+		"a direct bearer stating the scope":     {func(_ *Gateway, path string) string { return direct(TaskWriteScope, path) }, http.StatusUnprocessableEntity, RefusalRouting},
+		"a direct bearer stating none":          {func(_ *Gateway, path string) string { return direct("", path) }, http.StatusForbidden, RefusalAuthority},
+		"a direct bearer stating another scope": {func(_ *Gateway, path string) string { return direct(ingressScope, path) }, http.StatusForbidden, RefusalAuthority},
 		// A set it is registered for, holding the create scope, is taken;
 		// one holding a scope it is not registered for is kept as none.
-		"a direct bearer stating a registered set":    {func(*Gateway) string { return direct(ingressScope + " " + TaskWriteScope) }, http.StatusUnprocessableEntity, RefusalRouting},
-		"a direct bearer stating an unregistered set": {func(*Gateway) string { return direct(TaskWriteScope + " system/Task.read") }, http.StatusForbidden, RefusalAuthority},
-		"a forged bearer": {func(*Gateway) string { return "a.b.c" }, http.StatusUnauthorized, RefusalAuthentication},
-		"a tampered bearer": {func(g *Gateway) string {
+		"a direct bearer stating a registered set":    {func(_ *Gateway, path string) string { return direct(ingressScope+" "+TaskWriteScope, path) }, http.StatusUnprocessableEntity, RefusalRouting},
+		"a direct bearer stating an unregistered set": {func(_ *Gateway, path string) string { return direct(TaskWriteScope+" system/Task.read", path) }, http.StatusForbidden, RefusalAuthority},
+		"a forged bearer": {func(*Gateway, string) string { return "a.b.c" }, http.StatusUnauthorized, RefusalAuthentication},
+		"a tampered bearer": {func(g *Gateway, _ string) string {
 			// The signature's first character, moved to the next one of the
 			// base64url alphabet: an ES384 signature fills its text exactly,
 			// so the signed bytes always differ.
@@ -1070,7 +1072,7 @@ func TestCDexRequestIngress_ScopeAtEveryLevelAndEveryCredential(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var got exchangeRecords
 			g := payerGatewayWithAuth(t, "payer-system", pub, func(c *Config) { c.ExchangeObserved = got.observe })
-			rec := payerPost(g, http.MethodPost, providerBasePath("nobody"), row.bearer(g), cdexRequestTask(t))
+			rec := payerPost(g, http.MethodPost, providerBasePath("nobody"), row.bearer(g, providerBasePath("nobody")), cdexRequestTask(t))
 			if rec.Code != row.status {
 				t.Fatalf("answer %d %s, want %d", rec.Code, rec.Body, row.status)
 			}
@@ -1078,7 +1080,7 @@ func TestCDexRequestIngress_ScopeAtEveryLevelAndEveryCredential(t *testing.T) {
 			wantRefusal(t, xr, row.status, RefusedByPayerGateway, row.rule)
 			wantReasonInAnswer(t, xr, rec.Body.String())
 			// The listing is held to the same credential.
-			if listed := payerPost(g, http.MethodGet, CDexProvidersPath, row.bearer(g), nil); row.status != http.StatusUnprocessableEntity && listed.Code != row.status {
+			if listed := payerPost(g, http.MethodGet, CDexProvidersPath, row.bearer(g, CDexProvidersPath), nil); row.status != http.StatusUnprocessableEntity && listed.Code != row.status {
 				t.Fatalf("listing %d %s, want %d", listed.Code, listed.Body, row.status)
 			}
 		})

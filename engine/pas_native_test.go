@@ -128,6 +128,14 @@ func TestTask0_ConformantGoldensBind(t *testing.T) {
 // consistent).
 func originatorBuiltConformantBundle(t *testing.T, member string) []byte {
 	t.Helper()
+	return originatorBuiltConformantBundleAtLine(t, "2.0", member)
+}
+
+// originatorBuiltConformantBundleAtLine is originatorBuiltConformantBundle built
+// at PAS line ("2.0", "2.1", "2.2") by the same builder, as the Originator
+// builds for a payer at that line.
+func originatorBuiltConformantBundleAtLine(t *testing.T, line, member string) []byte {
+	t.Helper()
 	ref := "Patient/" + member
 	created := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	srJSON, err := shnsdk.BuildServiceRequest("72148", "MRI lumbar spine w/o contrast", "M51.16", ref)
@@ -143,7 +151,7 @@ func originatorBuiltConformantBundle(t *testing.T, member string) []byte {
 	if err != nil {
 		t.Fatalf("FillQuestionnaire: %v", err)
 	}
-	got, err := shnsdk.BuildConformantClaimBundleCarried(shnsdk.ConformantClaimInputs{PASClaimFacts: testClaimFacts(), Coverage: testMemberCoverage(member), Insurer: testPayerOrganization(shnsdk.CMSPayerIdentity),
+	got, err := shnsdk.BuildConformantClaimBundleAtLineCarried(line, shnsdk.ConformantClaimInputs{PASClaimFacts: testClaimFacts(), Coverage: testMemberCoverage(member), Insurer: testPayerOrganization(shnsdk.CMSPayerIdentity),
 		Provider:       testRequestingProvider(),
 		MemberIDSystem: shnsdk.MemberSystem,
 		QR:             qrJSON,
@@ -166,6 +174,13 @@ func originatorBuiltConformantBundle(t *testing.T, member string) []byte {
 // same records the submission above names.
 func originatorBuiltInquiryBundle(t *testing.T, member string) []byte {
 	t.Helper()
+	return originatorBuiltInquiryBundleAtLine(t, "2.0", member)
+}
+
+// originatorBuiltInquiryBundleAtLine is originatorBuiltInquiryBundle built at
+// PAS line ("2.0", "2.1", "2.2").
+func originatorBuiltInquiryBundleAtLine(t *testing.T, line, member string) []byte {
+	t.Helper()
 	created := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	// The member's own record, carrying the member identifier typed MB: the
 	// inquiry builder refuses anything less, because that is what a payer matches
@@ -173,7 +188,7 @@ func originatorBuiltInquiryBundle(t *testing.T, member string) []byte {
 	patient := []byte(`{"resourceType":"Patient","id":"` + member + `",` +
 		`"identifier":[{"type":{"coding":[{"system":"http://terminology.hl7.org/CodeSystem/v2-0203","code":"MB"}]},` +
 		`"system":"` + shnsdk.MemberSystem + `","value":"` + member + `"}]}`)
-	inquiry, err := shnsdk.BuildPASInquiryBundle("2.0", shnsdk.PASInquiryInputs{
+	inquiry, err := shnsdk.BuildPASInquiryBundle(line, shnsdk.PASInquiryInputs{
 		ID:              "inq-native",
 		Identifier:      shnsdk.PASIdentifier{System: shnsdk.PASInquiryIdentifierSystem, Value: "inq-native"},
 		ClaimIdentifier: shnsdk.PASIdentifier{System: shnsdk.PASInquiryIdentifierSystem, Value: "inq-native"},
@@ -663,6 +678,14 @@ func originatorBuiltConformantUpdateBundle(t *testing.T) []byte {
 // sdk appends AFTER the operative Claim. Distinct values let a test tell the two apart on the wire.
 func originatorBuiltConformantUpdateBundleCorrs(t *testing.T, corr, originalCorr string) []byte {
 	t.Helper()
+	return originatorBuiltConformantUpdateBundleAtLine(t, "2.0", corr, originalCorr)
+}
+
+// originatorBuiltConformantUpdateBundleAtLine is
+// originatorBuiltConformantUpdateBundleCorrs built at PAS line ("2.0", "2.1",
+// "2.2"), its prior Claim the submission at that line.
+func originatorBuiltConformantUpdateBundleAtLine(t *testing.T, line, corr, originalCorr string) []byte {
+	t.Helper()
 	const member = "MBR-COVERED"
 	created := time.Date(2026, 6, 4, 12, 0, 0, 0, time.UTC)
 
@@ -721,8 +744,8 @@ func originatorBuiltConformantUpdateBundleCorrs(t *testing.T, corr, originalCorr
 		Insurer:       testPayerOrganization(shnsdk.CMSPayerIdentity),
 		Payer:         shnsdk.CMSPayerIdentity,
 	}
-	in.PriorClaim = testSubmissionFor("2.0", in)
-	got, err := shnsdk.BuildConformantClaimUpdateBundleCarried(in)
+	in.PriorClaim = testSubmissionFor(line, in)
+	got, err := shnsdk.BuildConformantClaimUpdateBundleAtLineCarried(line, in)
 	if err != nil {
 		t.Fatalf("BuildConformantClaimUpdateBundle: %v", err)
 	}

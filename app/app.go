@@ -2894,11 +2894,11 @@ func build(ctx context.Context, getenv func(string) string, stdout io.Writer, cl
 	if cfg.ProviderDavinciIngress {
 		switch cfg.FHIRServerRead {
 		case engine.FHIRServerReadPublic:
-			log.Printf("gateway: CDS_FHIR_SERVER_READ=public — a CRD request with no coverage, for a member the system of record does not hold, has its Coverage read through its own fhirServer (a public https server on port 443 only), only to choose the payer; nothing read is carried")
+			log.Printf("gateway: CDS_FHIR_SERVER_READ=public — a CRD request with no coverage, for a member the system of record does not hold, has its Coverage (and up to five payor Organizations) read through its own fhirServer (a public https server on port 443 only) to choose the payer, and the records it chose the payer by are carried to the payer as prefetch.coverage")
 		case engine.FHIRServerReadOff:
 			log.Printf("gateway: CDS_FHIR_SERVER_READ=off — the gateway never calls a request's fhirServer; a CRD request with no coverage to route by is refused (412)")
 		default:
-			log.Printf("gateway: CDS_FHIR_SERVER_READ=private (the default) — a CRD request with no coverage, for a member the system of record does not hold, has its Coverage read through its own fhirServer (an https server in this participant's network or on the internet, never a loopback, link-local or metadata address), only to choose the payer; nothing read is carried; CDS_FHIR_SERVER_READ=off turns it off")
+			log.Printf("gateway: CDS_FHIR_SERVER_READ=private (the default) — a CRD request with no coverage, for a member the system of record does not hold, has its Coverage (and up to five payor Organizations) read through its own fhirServer (an https server in this participant's network or on the internet, never a loopback, link-local or metadata address) to choose the payer, and the records it chose the payer by are carried to the payer as prefetch.coverage; CDS_FHIR_SERVER_READ=off turns it off")
 		}
 	}
 	for _, line := range cfg.ignoredSettingLines {
@@ -3400,7 +3400,7 @@ func (b built) startWorkers(parent context.Context) func() {
 			pollFeed(ctx, b.client, b.registrarURL, b.reg, 3*time.Second, b.healthCell, b.feed)
 		})
 		start(func(ctx context.Context) {
-			declareCapabilities(ctx, b.client, b.registrarURL, b.identity, b.capabilities, declareCapabilitiesRetry, b.declared)
+			renewCapabilities(ctx, b.client, b.registrarURL, b.identity, b.capabilities, declareCapabilitiesRetry, b.declared, declareCapabilitiesRenewEvery, renewalJitter, time.After)
 		})
 	}
 	// Shared ingress-key reload: non-nil only under SHN_STORE_DATABASE_URL, and
@@ -3725,6 +3725,14 @@ const (
 	// restarted it.
 	declareCapabilitiesAbsentTries = 4
 	declareCapabilitiesSlowFactor  = 240 // of the first wait: an hour
+	// declareCapabilitiesRenewEvery is how often a running gateway declares its
+	// capabilities again, each wait moved by up to declareCapabilitiesRenewJitter
+	// of it either way so a fleet does not renew in step. Before the network
+	// names a custodian in any token, it will read a declared token claim that is
+	// not renewed as none: a system rolled back to a release that never declares
+	// stops renewing, and its claims lapse with no one clearing them.
+	declareCapabilitiesRenewEvery  = 6 * time.Hour
+	declareCapabilitiesRenewJitter = 0.10
 )
 
 // capabilityDeclaration is what this gateway's system takes as a recipient: the
@@ -3742,6 +3750,11 @@ func capabilityDeclaration(cfg config) shnsdk.CapabilityDeclaration {
 		Legs:               networkLegs(engine.Config{Role: cfg.Role, ProviderCDexTaskURL: cfg.ProviderCDexTaskURL, ProviderCDexReadScope: cfg.ProviderCDexReadScope, ProviderCDexSubscriptionScope: cfg.ProviderCDexSubscriptionScope, PayerSubscriptionScope: cfg.PayerDavinciSubscriptionScope, ProviderPASSubscription: cfg.ProviderPASSubscription}.TakenLegs()),
 		AttachmentMaxBytes: cfg.PayerAttachmentMaxBytes,
 		RequestFrames:      declaredRequestFrames(cfg.Role, cfg.ProviderCDexTaskURL != ""),
+		// Every role declares the token claims the pinned SDK understands: a
+		// gateway decodes, carries and verifies every token through the SDK's
+		// Token, so what the SDK reads, the gateway does. The network adds a
+		// claim to a token only for holders that declare it.
+		TokenClaims: shnsdk.SupportedTokenClaims(),
 	}
 }
 
@@ -3790,13 +3803,14 @@ func nextDeclareRetry(retry time.Duration, slowed bool, slow time.Duration) time
 }
 
 // declareCapabilities declares d to the registrar, as this gateway's system does
-// each time it starts, and sends it again after a failure until the registrar
-// has it or refuses it with a 409. A failure never stops the gateway: until the
-// declaration lands, a peer reads what the registrar holds. A 409 is final: the
-// registrar holds a declaration issued no earlier, so a gateway whose clock is
-// behind the last declarer's waits for its next start, though a later resend
-// could land; or the holder was founded with the network and the registrar is
-// older than the one that applies such a holder's declaration. For a holder
+// at each start and each renewal (renewCapabilities), and sends it again after
+// a failure until the registrar has it or refuses it with a 409, or ctx ends. A
+// failure never stops the gateway: until the declaration lands, a peer reads
+// what the registrar holds. A 409 ends the round: the registrar holds a
+// declaration issued no earlier, so a gateway whose clock is behind the last
+// declarer's waits for the next renewal; or the holder was founded with the
+// network and the registrar is older than the one that applies such a holder's
+// declaration. For a holder
 // founded with the network, a current registrar applies the declared request
 // frames only, and its legs and limit stay those it was founded with. After
 // declareCapabilitiesAbsentTries answers of 404 or 405 it logs once and tries
@@ -3819,7 +3833,7 @@ func declareCapabilities(ctx context.Context, c *http.Client, registrarURL strin
 		}
 		if answered.status == http.StatusConflict {
 			cell.set(declarationNotApplied)
-			log.Printf("gateway: capability declaration not applied, not resending: %v", err)
+			log.Printf("gateway: capability declaration not applied, declaring again at the next renewal: %v", err)
 			return
 		}
 		cell.set(declarationFailing)
@@ -3856,6 +3870,46 @@ func declareCapabilities(ctx context.Context, c *http.Client, registrarURL strin
 		retry = nextDeclareRetry(retry, slowed, slow)
 	}
 }
+
+// renewCapabilities declares d at once and again each renewal while ctx lives:
+// a gateway re-declares while it runs, so the network can read a declared token
+// claim that is not renewed as none. Each wait is every moved by jitter() of
+// declareCapabilitiesRenewJitter of it (jitter in [-1, 1)), timed by after. A
+// round is declareCapabilities bounded by the next renewal: one that has not
+// stored its declaration when the next is due stops its retries, and the next
+// round sends a newer declaration. Nothing here stops the gateway serving.
+func renewCapabilities(ctx context.Context, c *http.Client, registrarURL string, id shnsdk.Identity, d shnsdk.CapabilityDeclaration, retry time.Duration, cell *declarationCell, every time.Duration, jitter func() float64, after func(time.Duration) <-chan time.Time) {
+	for {
+		round, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			declareCapabilities(round, c, registrarURL, id, d, retry, cell)
+		}()
+		select {
+		case <-ctx.Done():
+		case <-after(renewalWait(every, jitter())):
+		}
+		cancel()
+		<-done
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// renewalWait is every moved by j (in [-1, 1)) of declareCapabilitiesRenewJitter
+// of it: within ±10% of every, never outside.
+func renewalWait(every time.Duration, j float64) time.Duration {
+	j = max(-1, min(j, 1))
+	return every + time.Duration(j*declareCapabilitiesRenewJitter*float64(every))
+}
+
+// renewalJitter draws a renewal's jitter, in [-1, 1).
+func renewalJitter() float64 { return jitterFrom(rand.Float64()) }
+
+// jitterFrom maps a draw in [0, 1) to a jitter in [-1, 1).
+func jitterFrom(f float64) float64 { return 2*f - 1 }
 
 // What a capability declaration came to, as /health states it. A failure is the
 // check's lastError, a coarse class.

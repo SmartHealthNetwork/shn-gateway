@@ -1173,10 +1173,15 @@ const (
 	// not be written or read; the request is carried and the submission
 	// bound unpaired, never refused.
 	storeErrCDexRequest = "cdex-request"
+	// storeErrDTRIssuer: the record of which payer issued a carried DTR
+	// questionnaire could not be written (the package answer is carried
+	// unchanged) or read (a plain round that needs it is answered 503, the
+	// gateway's own unavailability, never read as no issuer).
+	storeErrDTRIssuer = "dtr-issuer"
 )
 
 // StoreErrorStores is the closed list of store names StoreErrorMetric reports.
-var StoreErrorStores = []string{storeErrExchange, storeErrReplay, storeErrIngressKey, storeErrPended, storeErrCDexRequest}
+var StoreErrorStores = []string{storeErrExchange, storeErrReplay, storeErrIngressKey, storeErrPended, storeErrCDexRequest, storeErrDTRIssuer}
 
 // noteStoreError counts one shared-state store failure. Nil-safe: a gateway with no
 // metric hook configured (every hermetic test, and any deployment without
@@ -1408,8 +1413,8 @@ func settingsSet(providerCDexTaskURL, providerCDexReadScope, providerCDexSubscri
 // ingress disabled) fails closed WITHOUT panicking.
 //
 // unavailable says the refusal is a shared-store OUTAGE (the key store could not resolve
-// a well-formed kid), which the route answers with 503 instead of a 401 — see
-// routeScopeRefused.
+// a well-formed kid, or the one-time-use record could not take a direct bearer's jti),
+// which the route answers with 503 instead of a 401 — see routeScopeRefused.
 func (g *Gateway) ingressAuthOK(r *http.Request) (ok bool, unavailable bool) {
 	_, ok, unavailable = g.ingressAuthClient(r)
 	return ok, unavailable
@@ -1419,8 +1424,8 @@ func (g *Gateway) ingressAuthOK(r *http.Request) (ok bool, unavailable bool) {
 // client_id of the bearer this gateway issued, or the iss of a registered
 // client's direct bearer. "" under the test bypass, which verifies no client.
 func (g *Gateway) ingressAuthClient(r *http.Request) (client string, ok bool, unavailable bool) {
-	client, _, ok, unavailable = g.ingressAuthGrant(r)
-	return client, ok, unavailable
+	client, _, ok, outage := g.ingressAuthGrant(r)
+	return client, ok, outage != ""
 }
 
 // ingressAuthGrant is ingressAuthClient with the scope set the caller's
@@ -1430,28 +1435,61 @@ func (g *Gateway) ingressAuthClient(r *http.Request) (client string, ok bool, un
 // no client and grants TaskWriteScope, TaskReadScope, every Subscription
 // interaction and ProviderUmbrellaScope, so a route that checks scope is
 // reached as with a granted one.
-func (g *Gateway) ingressAuthGrant(r *http.Request) (client, scope string, ok bool, unavailable bool) {
+//
+// outage is "" unless a shared store kept the gateway from telling whether the
+// caller is admitted: then it is the message the route's 503 names
+// (ingressOutage).
+func (g *Gateway) ingressAuthGrant(r *http.Request) (client, scope string, ok bool, outage string) {
 	if g.cfg.ingressAuthBypass {
-		return "", TaskWriteScope + " " + TaskReadScope + " " + ingressBypassSubscriptionScope + " " + ProviderUmbrellaScope, true, false
+		return "", TaskWriteScope + " " + TaskReadScope + " " + ingressBypassSubscriptionScope + " " + ProviderUmbrellaScope, true, ""
 	}
 	if g.ingressAuth == nil {
-		return "", "", false, false // fail-closed: no inbound auth configured
+		return "", "", false, "" // fail-closed: no inbound auth configured
 	}
 	// SMART Backend Services issued bearer (token-exchange) OR a UDAP B2B direct bearer
 	// (a registered client's self-signed private_key_jwt, the form br-provider sends).
 	// Token-shape disjoint, so the OR cannot fail open (FR-G28 UDAP B2B).
 	//
-	// ORDER IS LOAD-BEARING: verifyBearer is the only arm that touches the ingress key
-	// store, and the direct-bearer arm keeps answering through a key-store outage — so a
-	// store outage is reported only when NEITHER arm admitted the caller.
-	if client, scope, ok, unavailable := g.ingressAuth.verifyBearerScope(r); ok {
-		return client, scope, true, false
-	} else if client, scope, ok := g.ingressAuth.verifyDirectBearerScope(r); ok {
-		return client, scope, true, false
-	} else {
-		return "", "", false, unavailable
+	// ORDER IS LOAD-BEARING: verifyBearer touches the ingress key store and the
+	// direct-bearer arm the replay store (its single-use jti), and each keeps
+	// answering through the other's outage — so an outage is reported only when
+	// NEITHER arm admitted the caller.
+	client, scope, ok, keyDown := g.ingressAuth.verifyBearerScope(r)
+	if ok {
+		return client, scope, true, ""
 	}
+	client, scope, ok, replayDown := g.ingressAuth.verifyDirectBearerScope(r)
+	if ok {
+		return client, scope, true, ""
+	}
+	return "", "", false, ingressOutage(keyDown, replayDown)
 }
+
+// ingressOutage names the store whose outage kept an ingress call from being
+// told admitted or refused: "" when neither was down. The record comes first:
+// a direct bearer reaches it only after its signature and every claim passed,
+// and its write may have committed, so the caller must be told to retry with
+// a fresh token, even when the issued-bearer check also found the key store
+// down (a direct bearer whose kid has an issued bearer's form).
+func ingressOutage(keyDown, replayDown bool) string {
+	switch {
+	case replayDown:
+		return msgIngressReplayUnavailable
+	case keyDown:
+		return msgIngressKeyStoreUnavailable
+	}
+	return ""
+}
+
+// The 503 an ingress route answers when it could not tell whether the caller
+// is admitted (writeStoreUnavailable): the ingress key store could not resolve
+// an issued bearer's kid, or the one-time-use record of a direct bearer's jti
+// could not be confirmed. The second is retried with a fresh token: the
+// jti may already be spent.
+const (
+	msgIngressKeyStoreUnavailable = "ingress key store unavailable"
+	msgIngressReplayUnavailable   = "ingress one-time-use record unavailable"
+)
 
 // ingressScopes are the scopes a gateway of role's SMART configuration
 // advertises: a payer's, the one its attachment-request Task routes are asked
@@ -1510,14 +1548,13 @@ func ingressScopes(role string, clients map[string]IngressClientRegistration, pa
 // none, is refused 403 insufficient_scope (RFC 6750 §3.1), recorded as
 // authority. It reports whether it wrote a refusal.
 func (g *Gateway) ingressScopeRefused(w http.ResponseWriter, r *http.Request, need taskPermission) bool {
-	client, granted, ok, unavailable := g.ingressAuthGrant(r)
+	client, granted, ok, outage := g.ingressAuthGrant(r)
 	switch {
-	case unavailable:
-		writeStoreUnavailable(w, "ingress key store unavailable")
+	case outage != "":
+		writeStoreUnavailable(w, outage)
 		return true
 	case !ok:
-		exchangeOf(r.Context()).refusedFor(RefusalAuthentication, reasonIngressAuthentication)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": msgIngressAuthentication})
+		writeIngressUnauthenticated(w, r)
 		return true
 	}
 	noteIngressCaller(r.Context(), client)
@@ -1538,14 +1575,13 @@ func (g *Gateway) ingressScopeRefused(w http.ResponseWriter, r *http.Request, ne
 // insufficient_scope (RFC 6750 §3.1) with reason, the route's fixed sentence,
 // recorded as authority. It reports whether it wrote a refusal.
 func (g *Gateway) subscriptionScopeRefused(w http.ResponseWriter, r *http.Request, need taskPermission, reason refusalReason) bool {
-	client, granted, ok, unavailable := g.ingressAuthGrant(r)
+	client, granted, ok, outage := g.ingressAuthGrant(r)
 	switch {
-	case unavailable:
-		writeStoreUnavailable(w, "ingress key store unavailable")
+	case outage != "":
+		writeStoreUnavailable(w, outage)
 		return true
 	case !ok:
-		exchangeOf(r.Context()).refusedFor(RefusalAuthentication, reasonIngressAuthentication)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": msgIngressAuthentication})
+		writeIngressUnauthenticated(w, r)
 		return true
 	}
 	noteIngressCaller(r.Context(), client)
@@ -1564,23 +1600,25 @@ func (g *Gateway) subscriptionScopeRefused(w http.ResponseWriter, r *http.Reques
 // there; one that names scopes keeps exactly the set it was granted, and a
 // direct bearer naming a scope its registration does not allow is granted
 // none.
-func (g *Gateway) providerIngressGrant(r *http.Request) (client, scope string, ok bool, unavailable bool) {
+func (g *Gateway) providerIngressGrant(r *http.Request) (client, scope string, ok bool, outage string) {
 	if g.cfg.ingressAuthBypass || g.ingressAuth == nil {
 		return g.ingressAuthGrant(r)
 	}
-	if client, scope, ok, unavailable := g.ingressAuth.verifyBearerScope(r); ok {
+	client, scope, ok, keyDown := g.ingressAuth.verifyBearerScope(r)
+	if ok {
 		if scope == "" {
 			scope = g.ingressAuth.registeredScope(client)
 		}
-		return client, scope, true, false
-	} else if client, scope, named, ok := g.ingressAuth.verifyDirectBearerNamed(r); ok {
+		return client, scope, true, ""
+	}
+	client, scope, named, ok, replayDown := g.ingressAuth.verifyDirectBearerNamed(r)
+	if ok {
 		if !named {
 			scope = g.ingressAuth.registeredScope(client)
 		}
-		return client, scope, true, false
-	} else {
-		return "", "", false, unavailable
+		return client, scope, true, ""
 	}
+	return "", "", false, ingressOutage(keyDown, replayDown)
 }
 
 // routeScopeRefused writes the refusal a provider ingress route that takes
@@ -1593,14 +1631,13 @@ func (g *Gateway) providerIngressGrant(r *http.Request) (client, scope string, o
 // a challenge naming the route's own scopes, recorded as authority, at every
 // conformance level.
 func (g *Gateway) routeScopeRefused(w http.ResponseWriter, r *http.Request, scope routeScope) bool {
-	client, granted, ok, unavailable := g.providerIngressGrant(r)
+	client, granted, ok, outage := g.providerIngressGrant(r)
 	switch {
-	case unavailable:
-		writeStoreUnavailable(w, "ingress key store unavailable")
+	case outage != "":
+		writeStoreUnavailable(w, outage)
 		return true
 	case !ok:
-		exchangeOf(r.Context()).refusedFor(RefusalAuthentication, reasonIngressAuthentication)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": msgIngressAuthentication})
+		writeIngressUnauthenticated(w, r)
 		return true
 	}
 	noteIngressCaller(r.Context(), client)
@@ -1616,6 +1653,23 @@ func (g *Gateway) routeScopeRefused(w http.ResponseWriter, r *http.Request, scop
 // msgIngressAuthentication is the refusal of an ingress caller that presents
 // no bearer, or one this gateway does not admit.
 const msgIngressAuthentication = "ingress authentication required"
+
+// writeIngressUnauthenticated refuses 401 an ingress caller this gateway does
+// not authenticate, recorded as authentication, with the RFC 6750 §3
+// challenge: a caller that presented a bearer (bearerToken) is told
+// error="invalid_token" (§3.1), whatever made the token unacceptable; one that
+// presented none is challenged with the bare scheme, no error code, as §3.1
+// asks of a request that carries no authentication. A later change extends
+// this same response with the network's typed refusal.
+func writeIngressUnauthenticated(w http.ResponseWriter, r *http.Request) {
+	exchangeOf(r.Context()).refusedFor(RefusalAuthentication, reasonIngressAuthentication)
+	challenge := "Bearer"
+	if _, presented := bearerToken(r.Header.Get("Authorization")); presented {
+		challenge = `Bearer error="invalid_token"`
+	}
+	w.Header().Set("WWW-Authenticate", challenge)
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": msgIngressAuthentication})
+}
 
 // writeStoreUnavailable is the refusal a route answers when a shared-state record could
 // not be consulted: 503 (not a 401/403 denial, which would accuse an honest caller of a
@@ -3028,7 +3082,7 @@ func (g *Gateway) roundTripInner(ctx context.Context, r *http.Request, recipient
 			return nil, &answerLostError{cause: "response frame decode failed", verified: true}
 		}
 		if hdr.Status/100 != 2 {
-			return nil, &RelayError{Status: hdr.Status, Body: body, ContentType: hdr.Headers["Content-Type"], leg: txType}
+			return nil, &RelayError{Status: hdr.Status, Body: body, ContentType: hdr.Headers["Content-Type"], Headers: answerHeadersIn(hdr), leg: txType}
 		}
 		// A 204 answer has no body to write, so a frame stating 204 with
 		// one says two things and is not read.
@@ -3099,6 +3153,23 @@ func requestKey(leg string, carried bool) relay.Key {
 	return relay.Key{Leg: leg, Role: relay.RoleRequester, Direction: relay.DirectionRequest, Outcome: outcome}
 }
 
+// observeLegRefused is the leg.refused event OriginateLeg emits when no line
+// carries a leg it would originate (selectLegToken refused): shared with a
+// caller that judges that selection itself and hands its token on as the
+// leg's ProfileID, so the event is the same either way.
+func (g *Gateway) observeLegRefused(legType, correlationID, recipient string, err error) {
+	var rre *RouteRefusalError
+	var ri *RouteInfo
+	if errors.As(err, &rre) {
+		ri = refusalRouteInfo(rre)
+	}
+	g.observe(ObserverEvent{
+		Kind: "leg.refused", Direction: "originate", LegType: legType,
+		CorrelationID: correlationID, Counterpart: recipient, Detail: err.Error(),
+		Route: ri,
+	})
+}
+
 // OriginateLeg is the origination leg-primitive: it runs one authorized, sealed,
 // Hub-routed exchange for legType, reading the authority frames / operations / scope
 // from the catalog of the workstream content is tagged with (catalogFor; the PA
@@ -3139,16 +3210,7 @@ func (g *Gateway) OriginateLeg(ctx context.Context, r *http.Request, recipient, 
 	if content.ProfileID == "" {
 		tok, err := g.selectLegToken(recipient, legType)
 		if err != nil {
-			var rre *RouteRefusalError
-			var ri *RouteInfo
-			if errors.As(err, &rre) {
-				ri = refusalRouteInfo(rre)
-			}
-			g.observe(ObserverEvent{
-				Kind: "leg.refused", Direction: "originate", LegType: legType,
-				CorrelationID: correlationID, Counterpart: recipient, Detail: err.Error(),
-				Route: ri,
-			})
+			g.observeLegRefused(legType, correlationID, recipient, err)
 			return nil, err
 		}
 		content.ProfileID = tok
@@ -5154,6 +5216,32 @@ func (g *Gateway) respondLeg(w http.ResponseWriter, r *http.Request, respFrame, 
 	writeLeg(w, out)
 }
 
+// errorFrame is the buildResponseLeg frame for a non-2xx answer: its status,
+// its media type and the headers it states (statedAnswer.headers: the
+// participant's own, of its application error), never a contractVersion stamp.
+// A header the frame cannot carry is left out and recorded, as on a 2xx
+// (successFrame); a status the frame cannot state is a framing error.
+func errorFrame(ctx context.Context, answer statedAnswer, contentType string) legFrame {
+	return func(payload []byte, carryHeaders bool) ([]byte, []string, error) {
+		var headers map[string]string
+		var notCarried []string
+		if carryHeaders {
+			headers, notCarried = writableAnswerHeaders(answer.headers)
+		}
+		framed, tooLarge, err := encodeAnswerFrame(answer.status, map[string]string{"Content-Type": contentType}, headers, payload)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, value := range append(notCarried, tooLarge...) {
+			exchangeOf(ctx).answerHeaderNotCarried(value)
+		}
+		carried := slices.DeleteFunc(slices.Sorted(maps.Keys(headers)), func(name string) bool {
+			return slices.Contains(tooLarge, name+":"+AnswerHeaderOverFrameLimit)
+		})
+		return framed, carried, nil
+	}
+}
+
 // msgUnframedRequester is the gateway's refusal, in place of a participant's
 // application error, to a requester that negotiated no message frame.
 const msgUnframedRequester = "%s: recipient answered %d; its answer is carried only in a message frame"
@@ -5272,10 +5360,14 @@ func (g *Gateway) respondLegError(w http.ResponseWriter, r *http.Request, respFr
 	}
 	appStatus := result.Status
 	exchangeOf(r.Context()).answer(appStatus)
-	out, status, msg := g.buildResponseLeg(r, respFrame, respOp, txType, corrID, p, k, func(b []byte, _ bool) ([]byte, []string, error) {
-		framed, err := shnsdk.EncodeHTTPFrame(appStatus, ct, b)
-		return framed, nil, err
-	}, subjectPCI, requester, consentRef)
+	// The participant's own error states the headers it gave, as its 2xx
+	// would (a 429's or a 503's Retry-After among them); a refusal this
+	// gateway writes states none of the participant's.
+	answer := statedAnswer{status: appStatus}
+	if !gatewayRefusal && !ownRefusal {
+		answer.headers = statedAnswer{headers: result.AnswerHeaders}.about(p)
+	}
+	out, status, msg := g.buildResponseLeg(r, respFrame, respOp, txType, corrID, p, k, errorFrame(r.Context(), answer, ct), subjectPCI, requester, consentRef)
 	if status != 0 { // refused payload, bad app status, or seal/authz BUILD failure → gateway fault
 		writeResponseLegFailure(w, status, msg)
 		return

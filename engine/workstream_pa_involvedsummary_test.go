@@ -455,6 +455,81 @@ func largestFitting(t *testing.T, hi int, fits func(n int) bool) int {
 	return lo
 }
 
+// largestFittingFrom is largestFitting's answer, found from a guess: it steps
+// out from guess by doubling strides until fits changes, then bisects that
+// bracket. It needs what largestFitting needs (fits holds at 0, and past the
+// edge never holds again), and returns the same size; a close guess costs a
+// few calls to fits instead of a search over all of [0, hi].
+func largestFittingFrom(t *testing.T, hi, guess int, fits func(n int) bool) int {
+	t.Helper()
+	if !fits(0) {
+		t.Fatal("fixture: nothing fits")
+	}
+	guess = min(max(guess, 0), hi)
+	lo := 0
+	if fits(guess) {
+		// guess fits: find the first size past it that does not.
+		lo = guess
+		for step := 1; lo < hi; step *= 2 {
+			next := min(lo+step, hi)
+			if !fits(next) {
+				hi = next - 1
+				break
+			}
+			lo = next
+		}
+	} else {
+		// guess does not fit: find a size below it that does.
+		hi = guess - 1
+		for step := 1; hi > 0; step *= 2 {
+			next := max(hi-step+1, 1)
+			if fits(next) {
+				lo = next
+				break
+			}
+			hi = next - 1
+		}
+	}
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if fits(mid) {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return lo
+}
+
+// largestFittingFrom finds exactly the edge largestFitting finds, for edges
+// within and past [0, hi] and guesses below, at or past the edge or outside
+// [0, hi], and never asks about a size outside [0, hi].
+func TestInvolvedSummary_TheEdgeFromAGuessIsTheBisectedEdge(t *testing.T) {
+	for _, hi := range []int{0, 1, 2, 7, 64, 100} {
+		// Edges past hi too: then every size in [0, hi] fits.
+		for edge := 0; edge <= hi+2; edge++ {
+			fits := func(n int) bool { return n <= edge }
+			want := largestFitting(t, hi, fits)
+			for _, guess := range []int{-5, 0, 1, edge - 3, edge - 1, edge, edge + 1, edge + 3, hi, hi + 9} {
+				calls := 0
+				counted := func(n int) bool {
+					if n < 0 || n > hi {
+						t.Fatalf("hi %d edge %d guess %d: asked about size %d, outside [0, %d]", hi, edge, guess, n, hi)
+					}
+					calls++
+					return fits(n)
+				}
+				if got := largestFittingFrom(t, hi, guess, counted); got != want {
+					t.Fatalf("hi %d edge %d guess %d: got %d, want %d", hi, edge, guess, got, want)
+				}
+				if guess == edge && edge <= hi && hi > 0 && calls > 3 {
+					t.Fatalf("hi %d edge %d: an exact guess took %d calls, want at most 3 (zero, the guess, one past it)", hi, edge, calls)
+				}
+			}
+		}
+	}
+}
+
 // A request at the edge of its leg's limit, which fits without a summary, is
 // sent without one rather than refused as too large, through the gateway's
 // real send; one with room carries its summary.
@@ -511,7 +586,18 @@ func requestAtItsLimit(t *testing.T, level ConformanceEnforcement) {
 		var e *envelopeTooLargeError
 		return errors.As(err, &e)
 	}
-	edge := largestFitting(t, shnsdk.MaxRequestBytesFor(leg), func(n int) bool {
+	// The edge is found from a guess: an envelope carries the body sealed and
+	// base64-encoded, so it grows by 4 bytes per 3 of padding over what an
+	// empty pad sends. Each send under -race costs time in proportion to its
+	// body, so starting the search near the edge keeps it to a few
+	// limit-sized sends instead of a bisection over the whole limit; the edge
+	// found is the same (largestFittingFrom).
+	limit := shnsdk.MaxRequestBytesFor(leg)
+	empty, err := send(0, false)
+	if empty == nil {
+		t.Fatalf("fixture: an empty pad was not sent: %v", err)
+	}
+	edge := largestFittingFrom(t, limit, (limit-len(empty))*3/4, func(n int) bool {
 		_, err := send(n, false)
 		return !tooLarge(err)
 	})
@@ -586,7 +672,13 @@ func answerAtTheLimit(t *testing.T, level ConformanceEnforcement) {
 			answerKey("pas-claim", relay.OutcomeAnswered), frame, heldPCI(t, "MBR-COVERED"), "provider-gw", "")
 		return out, status
 	}
-	edge := largestFitting(t, shnsdk.MaxResponseBytes, func(n int) bool {
+	// The edge is found from a guess, as for a request (requestAtItsLimit):
+	// the answer is sealed and base64-encoded, 4 bytes per 3 over an empty one.
+	empty, status := build(0, false)
+	if status != 0 {
+		t.Fatalf("fixture: an empty answer was refused: %d", status)
+	}
+	edge := largestFittingFrom(t, shnsdk.MaxResponseBytes, (shnsdk.MaxResponseBytes-len(empty))*3/4, func(n int) bool {
 		_, status := build(n, false)
 		return status == 0
 	})

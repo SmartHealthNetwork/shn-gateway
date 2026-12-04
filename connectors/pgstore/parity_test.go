@@ -131,3 +131,74 @@ func TestCDexParity_Mem(t *testing.T) { cdexParityChecks(t, engine.NewMemCDexReq
 func TestCDexParity_Pg(t *testing.T) {
 	cdexParityChecks(t, pgStore(t).(*pgstore.PgStore))
 }
+
+// dtrIssuerParityChecks runs the DTR issuer record's contract
+// (engine.DTRIssuerStore) that both backends must answer identically. The rows
+// that need the injected clock, the table or a second store are in
+// dtrissuer_test.go and the engine's own rows.
+func dtrIssuerParityChecks(t *testing.T, s engine.DTRIssuerStore) {
+	t.Helper()
+	k := engine.DTRIssuerKey{URL: "https://payer.example/fhir/Questionnaire/home-oxygen", Version: "1"}
+	a22 := engine.DTRIssuerRecord{Payer: "payer-a", Line: "2.2"}
+	look := func(k engine.DTRIssuerKey, want engine.DTRIssuerLookup, wantRec engine.DTRIssuerRecord) {
+		t.Helper()
+		rec, got, err := s.LookupDTRIssuer(k)
+		if err != nil || got != want || rec != wantRec {
+			t.Fatalf("Lookup(%+v) = %+v, %v, %v; want %+v, %v, nil", k, rec, got, err, wantRec, want)
+		}
+	}
+	record := func(k engine.DTRIssuerKey, rec engine.DTRIssuerRecord) {
+		t.Helper()
+		if err := s.RecordDTRIssuers([]engine.DTRIssuerKey{k}, rec); err != nil {
+			t.Fatalf("Record(%+v): %v", k, err)
+		}
+	}
+	look(k, engine.DTRIssuerNone, engine.DTRIssuerRecord{})
+	record(k, a22)
+	look(k, engine.DTRIssuerFound, a22)
+	look(engine.DTRIssuerKey{URL: k.URL}, engine.DTRIssuerNone, engine.DTRIssuerRecord{})
+	look(engine.DTRIssuerKey{URL: k.URL, Version: "2"}, engine.DTRIssuerNone, engine.DTRIssuerRecord{})
+
+	// The same payer at another line takes the line.
+	a21 := engine.DTRIssuerRecord{Payer: "payer-a", Line: "2.1"}
+	record(k, a21)
+	look(k, engine.DTRIssuerFound, a21)
+
+	// Another payer conflicts; a conflicted canonical stays conflicted.
+	record(k, engine.DTRIssuerRecord{Payer: "payer-b", Line: "2.1"})
+	look(k, engine.DTRIssuerConflicted, engine.DTRIssuerRecord{})
+	record(k, a21)
+	look(k, engine.DTRIssuerConflicted, engine.DTRIssuerRecord{})
+
+	for name, bad := range map[string]engine.DTRIssuerKey{
+		"no url":            {Version: "1"},
+		"one byte too long": {URL: strings.Repeat("u", engine.MaxDTRCanonicalBytes+1)},
+	} {
+		if err := s.RecordDTRIssuers([]engine.DTRIssuerKey{bad}, a22); !errors.Is(err, engine.ErrDTRIssuerKey) {
+			t.Errorf("%s: Record err = %v, want ErrDTRIssuerKey", name, err)
+		}
+		if _, got, err := s.LookupDTRIssuer(bad); !errors.Is(err, engine.ErrDTRIssuerKey) || got != engine.DTRIssuerNone {
+			t.Errorf("%s: Lookup = %v, %v, want none, ErrDTRIssuerKey", name, got, err)
+		}
+	}
+	// Several canonicals in one call: each decided on its own row.
+	held := engine.DTRIssuerKey{URL: k.URL, Version: "3"}
+	record(held, a22)
+	vs1, vs2 := engine.DTRIssuerKey{URL: "https://payer.example/fhir/ValueSet/one"}, engine.DTRIssuerKey{URL: "https://payer.example/fhir/ValueSet/two"}
+	b22 := engine.DTRIssuerRecord{Payer: "payer-b", Line: "2.2"}
+	if err := s.RecordDTRIssuers([]engine.DTRIssuerKey{vs2, held, vs1}, b22); err != nil {
+		t.Fatalf("Record of three canonicals: %v", err)
+	}
+	look(vs1, engine.DTRIssuerFound, b22)
+	look(vs2, engine.DTRIssuerFound, b22)
+	look(held, engine.DTRIssuerConflicted, engine.DTRIssuerRecord{})
+
+	atBound := engine.DTRIssuerKey{URL: strings.Repeat("u", engine.MaxDTRCanonicalBytes)}
+	record(atBound, a22)
+	look(atBound, engine.DTRIssuerFound, a22)
+}
+
+func TestDTRIssuerParity_Mem(t *testing.T) { dtrIssuerParityChecks(t, engine.NewMemDTRIssuers()) }
+func TestDTRIssuerParity_Pg(t *testing.T) {
+	dtrIssuerParityChecks(t, pgStore(t).(*pgstore.PgStore))
+}
