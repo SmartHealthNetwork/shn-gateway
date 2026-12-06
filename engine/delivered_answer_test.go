@@ -55,6 +55,7 @@ func wantDeliveredProblem(t *testing.T, rec *httptest.ResponseRecorder, status i
 		`,"type":"tag:smarthealthnetwork.org,2026:gateway/delivered/` + string(delivered) + `"` +
 		`,"title":"` + title + `","status":` + strconv.Itoa(status) +
 		`,"detail":` + quoteJSON(t, text) + "}\n"
+	wantNetworkMark(t, rec)
 	if rec.Code != status || rec.Header().Get(HubDeliveredHeader) != string(delivered) ||
 		rec.Header().Get("Content-Type") != contentType || rec.Body.String() != want {
 		t.Fatalf("answer %d delivered=%q %q\n%s\nwant %d delivered=%q %s\n%s", rec.Code, rec.Header().Get(HubDeliveredHeader),
@@ -100,12 +101,35 @@ func wantDeliveredOutcome(t *testing.T, rec *httptest.ResponseRecorder, status i
 		t.Fatalf("answer %d delivered=%q %q %s, want %d delivered=%q application/fhir+json", rec.Code, rec.Header().Get(HubDeliveredHeader),
 			rec.Header().Get("Content-Type"), rec.Body.String(), status, delivered)
 	}
+	mark := wantNetworkMark(t, rec)
 	o := readOutcome(t, rec)
 	code := map[int]string{http.StatusInternalServerError: "processing", http.StatusBadGateway: "processing", http.StatusGatewayTimeout: "timeout"}[status]
 	is := o.Issue[0]
-	if is.Severity != "error" || is.Code != code || is.Diagnostics != text || is.Details == nil || len(is.Details.Coding) != 1 ||
-		is.Details.Coding[0].System != "tag:smarthealthnetwork.org,2026:gateway/delivered" || is.Details.Coding[0].Code != string(delivered) {
-		t.Fatalf("issue %+v %s, want code %q, diagnostics %q and details coding delivered %q", is, rec.Body.String(), code, text, delivered)
+	if is.Severity != "error" || is.Code != code || is.Diagnostics != text || is.Details == nil || len(is.Details.Coding) != 2 ||
+		is.Details.Coding[0].System != refusalSystem || is.Details.Coding[0].Code != mark ||
+		is.Details.Coding[1].System != "tag:smarthealthnetwork.org,2026:gateway/delivered" || is.Details.Coding[1].Code != string(delivered) {
+		t.Fatalf("issue %+v %s, want code %q, diagnostics %q and details codings mark %q then delivered %q", is, rec.Body.String(), code, text, mark, delivered)
+	}
+}
+
+// wantNetworkMark requires rec to be marked an answer of the network's own
+// (RefusalHeader, one value from RefusalMarks) and returns the mark.
+func wantNetworkMark(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	v := rec.Header().Values(RefusalHeader)
+	if len(v) != 1 || !slices.Contains(RefusalMarks, v[0]) {
+		t.Fatalf("answer %d %s marked %q, want one of %v", rec.Code, rec.Body.String(), v, RefusalMarks)
+	}
+	return v[0]
+}
+
+// wantOutcomeMark requires o's first issue to name mark as its only coding:
+// the refusal's own, with no delivery stated.
+func wantOutcomeMark(t *testing.T, rec *httptest.ResponseRecorder, o deliveredOutcomeBody, mark string) {
+	t.Helper()
+	d := o.Issue[0].Details
+	if d == nil || len(d.Coding) != 1 || d.Coding[0].System != refusalSystem || d.Coding[0].Code != mark {
+		t.Fatalf("answer %s, want its issue's one coding the mark %q", rec.Body.String(), mark)
 	}
 }
 
@@ -117,11 +141,13 @@ func wantNotDelivered(t *testing.T, rec *httptest.ResponseRecorder, fhir bool, s
 	if set := rec.Header().Values(HubDeliveredHeader); len(set) > 0 || rec.Code != status {
 		t.Fatalf("answer %d delivered=%q %s, want %d stating no delivery", rec.Code, rec.Header().Get(HubDeliveredHeader), rec.Body.String(), status)
 	}
+	mark := wantNetworkMark(t, rec)
 	if fhir {
 		o := readOutcome(t, rec)
-		if rec.Header().Get("Content-Type") != "application/fhir+json" || o.Issue[0].Details != nil || o.Issue[0].Diagnostics != text {
-			t.Fatalf("answer %q %s, want an OperationOutcome of %q with no details", rec.Header().Get("Content-Type"), rec.Body.String(), text)
+		if rec.Header().Get("Content-Type") != "application/fhir+json" || o.Issue[0].Diagnostics != text {
+			t.Fatalf("answer %q %s, want an OperationOutcome of %q", rec.Header().Get("Content-Type"), rec.Body.String(), text)
 		}
+		wantOutcomeMark(t, rec, o, mark)
 		return
 	}
 	want := `{"error":` + quoteJSON(t, text) + "}\n"
@@ -563,7 +589,7 @@ func TestRefusals_CheckFires(t *testing.T) {
 		"a status from a variable":  {head + `func refuseItself(w http.ResponseWriter, s int) { w.WriteHeader(s) }`, "WriteHeader in engine.refuseItself"},
 		"on a method":               {head + `func (g *Gateway) refuseItself(w http.ResponseWriter) { w.WriteHeader(502) }`, "WriteHeader in engine.Gateway.refuseItself"},
 		"http.Error":                {head + `func refuseItself(w http.ResponseWriter) { http.Error(w, "no", http.StatusBadGateway) }`, "http.Error in engine.refuseItself"},
-		"the refusal body":          {head + `func refuseItself(w http.ResponseWriter) { writeRefusalBody(w, 502, "application/json", nil) }`, "writeRefusalBody in engine.refuseItself"},
+		"the refusal body":          {head + `func refuseItself(w http.ResponseWriter) { writeRefusalBody(w, 502, "application/json", nil, "fault") }`, "writeRefusalBody in engine.refuseItself"},
 		"the local body":            {head + `func refuseItself(w http.ResponseWriter) { writeLocalJSON(w, 502, "application/json", nil) }`, "writeLocalJSON in engine.refuseItself"},
 		"a carried answer marked":   {head + `func (g *Gateway) markCarried(b []byte) []byte { m, _ := markDelivered(b, 502, deliveredYes); return m }`, "markDelivered in engine.Gateway.markCarried"},
 		"at package level":          {head + "var refuseItself = func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) }", "WriteHeader in engine declaration of refuseItself"},
@@ -702,10 +728,12 @@ func TestWriteRefusal_AfterAnAnsweredLegIsDeliveredYes(t *testing.T) {
 				}
 			}
 		}
+		mark := wantNetworkMark(t, rec)
 		if rec.Header().Get(HubDeliveredHeader) != "yes" || json.Unmarshal(rec.Body.Bytes(), &o) != nil || len(o.Issue) != 2 ||
-			o.Issue[0].Details == nil || len(o.Issue[0].Details.Coding) != 1 || o.Issue[0].Details.Coding[0].Code != "yes" ||
+			o.Issue[0].Details == nil || len(o.Issue[0].Details.Coding) != 2 ||
+			o.Issue[0].Details.Coding[0].System != refusalSystem || o.Issue[0].Details.Coding[0].Code != mark || o.Issue[0].Details.Coding[1].Code != "yes" ||
 			o.Issue[1].Details != nil || o.Issue[1].Diagnostics != "Coverage.payor: minimum required = 1" || o.Issue[1].Code != "invalid" {
-			t.Fatalf("delivered=%q %s, want yes coded on the first issue, the echoed issue kept", rec.Header().Get(HubDeliveredHeader), rec.Body)
+			t.Fatalf("delivered=%q %s, want the mark then yes coded on the first issue, the echoed issue kept", rec.Header().Get(HubDeliveredHeader), rec.Body)
 		}
 	})
 	t.Run("after/a body's other members are kept", func(t *testing.T) {
@@ -752,10 +780,12 @@ func wantAnsweredRefusalYes(t *testing.T, rec *httptest.ResponseRecorder) {
 			} `json:"details"`
 		} `json:"issue"`
 	}
+	mark := wantNetworkMark(t, rec)
 	ok := rec.Code >= http.StatusBadRequest && rec.Header().Get(HubDeliveredHeader) == "yes" && json.Unmarshal(rec.Body.Bytes(), &doc) == nil
 	if ok && doc.ResourceType == "OperationOutcome" {
-		ok = len(doc.Issue) > 0 && doc.Issue[0].Details != nil && len(doc.Issue[0].Details.Coding) == 1 &&
-			doc.Issue[0].Details.Coding[0].System == deliveredSystem && doc.Issue[0].Details.Coding[0].Code == "yes"
+		ok = len(doc.Issue) > 0 && doc.Issue[0].Details != nil && len(doc.Issue[0].Details.Coding) == 2 &&
+			doc.Issue[0].Details.Coding[0].System == refusalSystem && doc.Issue[0].Details.Coding[0].Code == mark &&
+			doc.Issue[0].Details.Coding[1].System == deliveredSystem && doc.Issue[0].Details.Coding[1].Code == "yes"
 	} else if ok {
 		ok = doc.Error != "" && doc.Type == deliveredSystem+"/yes"
 	}

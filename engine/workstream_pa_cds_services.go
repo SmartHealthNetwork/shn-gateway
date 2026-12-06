@@ -49,6 +49,9 @@ type cdsServiceListing struct {
 	read     time.Time
 	failed   time.Time
 	err      error
+	// errClass is err's class (BackendErrorClasses), which a request answered
+	// with the remembered failure records as its own backend.
+	errClass string
 	// reading is closed when the read in progress ends; nil when none runs.
 	reading chan struct{}
 	// joined, when set, is called each time a request starts waiting for the
@@ -114,29 +117,58 @@ func DiscoverCDSServices(ctx context.Context, client *http.Client, base string, 
 	if err != nil && errors.Is(err, smartauth.ErrCleartextRedirect) && resp != nil {
 		// Redirected from https to http: the hop was not sent, and the read
 		// fails on the system's 3xx.
-		x.read(resp.StatusCode, x.since(x.clock, started), backendClass(resp.StatusCode, nil))
-		return nil, fmt.Errorf("engine: GET %s: %w", url, err)
+		class := backendClass(resp.StatusCode, nil)
+		x.read(resp.StatusCode, x.since(x.clock, started), class)
+		return nil, listingFailed(class, fmt.Errorf("engine: GET %s: %w", url, err))
 	}
 	if err != nil {
-		x.read(0, x.since(x.clock, started), callEndedClass(ctx, backendClass(0, err)))
-		return nil, fmt.Errorf("engine: GET %s: %w", url, err)
+		class := callEndedClass(ctx, backendClass(0, err))
+		x.read(0, x.since(x.clock, started), class)
+		return nil, listingFailed(class, fmt.Errorf("engine: GET %s: %w", url, err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, cdslisting.MaxBody))
 	if err != nil {
-		x.read(resp.StatusCode, x.since(x.clock, started), callEndedClass(ctx, bodyReadClass(err)))
-		return nil, fmt.Errorf("engine: read %s: %w", url, err)
+		class := callEndedClass(ctx, bodyReadClass(err))
+		x.read(resp.StatusCode, x.since(x.clock, started), class)
+		return nil, listingFailed(class, fmt.Errorf("engine: read %s: %w", url, err))
 	}
-	x.read(resp.StatusCode, x.since(x.clock, started), backendClass(resp.StatusCode, nil))
+	class := backendClass(resp.StatusCode, nil)
+	x.read(resp.StatusCode, x.since(x.clock, started), class)
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("engine: GET %s returned %s", url, resp.Status)
+		return nil, listingFailed(class, fmt.Errorf("engine: GET %s returned %s", url, resp.Status))
 	}
 	services, err := readCDSServiceListing(body)
 	if err != nil {
 		x.malformed()
-		return nil, fmt.Errorf("engine: %s: %w", url, err)
+		return nil, listingFailed(BackendMalformed, fmt.Errorf("engine: %s: %w", url, err))
 	}
 	return services, nil
+}
+
+// listingFailure is a failed read of the CDS service listing with the class
+// (BackendErrorClasses) its read was recorded with. Its text is the
+// failure's own.
+type listingFailure struct {
+	class string
+	err   error
+}
+
+func (f *listingFailure) Error() string { return f.err.Error() }
+func (f *listingFailure) Unwrap() error { return f.err }
+
+func listingFailed(class string, err error) error {
+	return &listingFailure{class: class, err: err}
+}
+
+// listingFailureClass is the class a failed listing read was recorded with,
+// or "" for a failure no read recorded (a request that could not be built).
+func listingFailureClass(err error) string {
+	var f *listingFailure
+	if errors.As(err, &f) {
+		return f.class
+	}
+	return ""
 }
 
 // readCDSServiceListing reads a discovery document's services by the
@@ -162,7 +194,7 @@ func (n *nativeResponder) PrimeCDSServices(services []CDSService) {
 	defer c.mu.Unlock()
 	c.services = slices.Clone(services)
 	c.read = n.clock()
-	c.failed, c.err = time.Time{}, nil
+	c.failed, c.err, c.errClass = time.Time{}, nil, ""
 }
 
 func (n *nativeResponder) cdsServices(ctx context.Context) ([]CDSService, error) {
@@ -179,10 +211,17 @@ func (n *nativeResponder) cdsServices(ctx context.Context) ([]CDSService, error)
 		usable := held && now.Sub(c.read) < cdsServiceListingMaxAge
 		services := c.services
 		if c.err != nil && now.Sub(c.failed) < cdsServiceListingRetryAfter {
-			err := c.err
+			err, class := c.err, c.errClass
 			c.mu.Unlock()
 			if usable {
 				return services, nil
+			}
+			// Answered with another request's failed read, made for it as
+			// much as for that one: its exchange is the system's failure too.
+			// A failure no read recorded is this gateway's own, as it was for
+			// the request that met it.
+			if class != "" {
+				exchangeOf(ctx).readOfAnother(class)
 			}
 			return nil, err
 		}
@@ -199,6 +238,7 @@ func (n *nativeResponder) cdsServices(ctx context.Context) ([]CDSService, error)
 			case <-reading:
 				continue
 			case <-ctx.Done():
+				exchangeOf(ctx).endedWaiting()
 				return nil, ctx.Err()
 			}
 		}
@@ -221,7 +261,7 @@ func (n *nativeResponder) readCDSServices(ctx context.Context, reading chan stru
 	c.reading = nil
 	now := n.clock()
 	if err != nil {
-		c.failed, c.err = now, err
+		c.failed, c.err, c.errClass = now, err, listingFailureClass(err)
 		if !c.read.IsZero() && now.Sub(c.read) < cdsServiceListingMaxAge {
 			log.Printf("gateway: payer CDS service listing could not be read again (%v); using the listing read at %s", err, c.read.UTC().Format(time.RFC3339))
 			return c.services, nil
@@ -229,7 +269,7 @@ func (n *nativeResponder) readCDSServices(ctx context.Context, reading chan stru
 		return nil, err
 	}
 	c.services, c.read = services, now
-	c.failed, c.err = time.Time{}, nil
+	c.failed, c.err, c.errClass = time.Time{}, nil, ""
 	return services, nil
 }
 

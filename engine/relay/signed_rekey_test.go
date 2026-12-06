@@ -118,7 +118,7 @@ func TestSignedContentRekeyExemption(t *testing.T) {
 	// Every other edit made by ApplyChanges, on exactly the value the exempt
 	// edits may change, is still refused: only the re-key is exempt.
 	for _, id := range EditIDs() {
-		if _, exempt := signedExempt[id]; exempt || slices.Contains(TransformEditIDs(), id) || slices.Contains(headerEdits, id) || slices.Contains(queryEdits, id) {
+		if _, exempt := signedExempt[id]; exempt || slices.Contains(TransformEditIDs(), id) || slices.Contains(headerEdits, id) || slices.Contains(queryEdits, id) || slices.Contains(headerRemovals, id) {
 			continue
 		}
 		rows = append(rows, row{"other edit " + string(id) + " on the signed payer-url", bundleSigned, id, replace(payerURL, rekeyed), "Bundle.signature", nil})

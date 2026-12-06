@@ -468,6 +468,9 @@ func TestRelayEditReceivedByTable(t *testing.T) {
 		relay.EditSubscriptionHeaderSeal:      {"subscription-header-seal", relay.RoleRecipient},
 		relay.EditSubscriptionEndpointRestore: {"subscription-endpoint-restore", 0},
 		relay.EditSubscriptionLocationRekey:   {"subscription-location-rekey", 0},
+		// E-24 is made on the answer the payer's gateway relays into the
+		// network: the provider's gateway receives it.
+		relay.EditAnswerLocationRemove: {"answer-location-remove", relay.RoleRequester},
 	}
 	ids := relay.EditIDs()
 	if len(ids) != len(want) {

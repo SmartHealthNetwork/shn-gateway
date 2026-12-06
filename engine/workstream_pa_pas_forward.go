@@ -136,6 +136,12 @@ func (n *nativeResponder) handlePASClaimUpdateNative(ctx context.Context, corrID
 		bad.Rollback = rollback // a post-Begin partner non-2xx MUST release the claim (relay path)
 		return bad, nil
 	}
+	// The answer to send, whatever this gateway makes of it: the payer's
+	// Bundle, exactly or without its Location (E-24).
+	relayed, err := relayedAnswer(up, up.contentType)
+	if err != nil {
+		return LegResult{Rollback: rollback}, err // post-Begin fault MUST still release the claim
+	}
 	// FR-G28: validate the complete partner Bundle without changing its bytes. A
 	// refusal is logged here, with the correlation id and the reference that
 	// dangled, before the framed error goes back. Below strict an answer this
@@ -150,12 +156,12 @@ func (n *nativeResponder) handlePASClaimUpdateNative(ctx context.Context, corrID
 			lr.Rollback = rollback
 			return lr, nil
 		}
-		return relayUnread(ctx, up, RuleAnswerShape, rollback), nil
+		return relayUnread(ctx, up, relayed, RuleAnswerShape, rollback), nil
 	}
 	// The answer is the payer's own bytes, whatever they say.
 	answer := LegResult{
 		ResponseSubjectForeign: true,
-		Response:               relay.Exact(up.body, up.contentType),
+		Response:               relayed,
 		AnswerStatus:           up.status,
 		AnswerHeaders:          up.headers,
 		Rollback:               rollback,
@@ -200,7 +206,7 @@ func (n *nativeResponder) handlePASClaimUpdateNative(ctx context.Context, corrID
 	}
 	if parsed.Outcome == "denied" && payerStatedAuthNumber(response) != "" {
 		// As on the submit leg: relayed at every level, nothing written.
-		return relayDecisionUnrecorded(ctx, up, rollback), nil
+		return relayDecisionUnrecorded(ctx, up, relayed, rollback), nil
 	}
 	// A terminal decision on the update leg: relayed, and recorded as the decision
 	// the payer dated. Rollback stays armed so a
@@ -334,6 +340,12 @@ func (n *nativeResponder) handlePASClaimNative(ctx context.Context, corrID, subj
 	if bad.Status != 0 {
 		return bad, nil // upstream non-2xx → relayable LegResult (Response carries the body)
 	}
+	// The answer to send, whatever this gateway makes of it: the payer's
+	// Bundle, exactly or without its Location (E-24).
+	relayed, err := relayedAnswer(up, up.contentType)
+	if err != nil {
+		return LegResult{}, err // no-response fault → engine 500
+	}
 	// FR-G28: the payer's Bundle must carry every resource it names. A refusal is
 	// logged here, with the correlation id and the reference that dangled, before
 	// the framed error goes back — the bytes themselves are not relayed. Below
@@ -348,12 +360,11 @@ func (n *nativeResponder) handlePASClaimNative(ctx context.Context, corrID, subj
 			_, lr = validateRelayedPASResponse(corrID, "pas-claim", answerLine, up.raw)
 			return lr, nil
 		}
-		return relayUnread(ctx, up, RuleAnswerShape, nil), nil
+		return relayUnread(ctx, up, relayed, RuleAnswerShape, nil), nil
 	}
-	// The answer to send: the payer's Bundle, exactly.
 	answer := LegResult{
 		ResponseSubjectForeign: true,
-		Response:               relay.Exact(up.body, up.contentType),
+		Response:               relayed,
 		AnswerStatus:           up.status,
 		AnswerHeaders:          up.headers,
 	}
@@ -385,7 +396,7 @@ func (n *nativeResponder) handlePASClaimNative(ctx context.Context, corrID, subj
 	// it is relayed exactly at every level, no decision is written from it,
 	// and the operator is told why.
 	if parsed.Outcome == "denied" && payerStatedAuthNumber(response) != "" {
-		return relayDecisionUnrecorded(ctx, up, nil), nil
+		return relayDecisionUnrecorded(ctx, up, relayed, nil), nil
 	}
 	answer.Commit = recordPASDecision(ctx, n.paNative().store, subjectPCI, corrID, pendOutcomeOf(parsed.Outcome), created, decisionKeys(requester, answerKeys, requestFHIR, parsed.PreAuthRef))
 	return answer, nil
@@ -443,21 +454,21 @@ const decisionReadAsDenialWithAuthNumber = "decision not recorded: the decision 
 // relayDecisionUnrecorded relays a payer decision this gateway's own reading
 // cannot hold, exactly and at every level: nothing is written from it, and the
 // leg notes why (pend.decision-not-recorded). It never refuses the decision.
-func relayDecisionUnrecorded(ctx context.Context, up upstreamReply, rollback func()) LegResult {
+func relayDecisionUnrecorded(ctx context.Context, up upstreamReply, relayed relay.Payload, rollback func()) LegResult {
 	noteDetailOn(ctx, pendDecisionNotRecordedEvent, decisionReadAsDenialWithAuthNumber)
-	return relayUnread(ctx, up, RuleEOBDecision, rollback)
+	return relayUnread(ctx, up, relayed, RuleEOBDecision, rollback)
 }
 
-// relayUnread is the payer's answer relayed exactly as it arrived, not read for
-// this gateway's own records: it carries no Commit, so no pend or decision is
-// written, and the inbound handler reports the write
-// it skipped (pasLeg.skipWrite, pa.local-write-skipped). rollback releases a
-// claim the leg acquired.
-func relayUnread(ctx context.Context, up upstreamReply, rule string, rollback func()) LegResult {
+// relayUnread is the payer's answer, relayed as it arrived or without its
+// Location (E-24), not read for this gateway's own records: it carries no
+// Commit, so no pend or decision is written, and the inbound handler reports
+// the write it skipped (pasLeg.skipWrite, pa.local-write-skipped). rollback
+// releases a claim the leg acquired.
+func relayUnread(ctx context.Context, up upstreamReply, relayed relay.Payload, rule string, rollback func()) LegResult {
 	pasLegOf(ctx).skipWrite(rule)
 	return LegResult{
 		ResponseSubjectForeign: true,
-		Response:               relay.Exact(up.body, up.contentType),
+		Response:               relayed,
 		AnswerStatus:           up.status,
 		AnswerHeaders:          up.headers,
 		Rollback:               rollback,

@@ -244,6 +244,22 @@ func TestStatedAnswer_EveryAnswerEditDropsTheETag(t *testing.T) {
 			}
 			continue
 		}
+		if e.Kind == relay.EditKindRemoveHeader {
+			// A header removal changes no byte of the body either: the
+			// answer's other headers, its ETag among them, still describe it.
+			headerEdits++
+			if dropped := relay.EditDropsAnswerHeaders(relayEdits, e.ID); len(dropped) != 0 {
+				t.Errorf("%s drops %v, but changes no byte of the body", e.ID, dropped)
+			}
+			removed, err := headerRemoved(relayedResponse([]byte(`{}`)), e.ID, e.Header)
+			if err != nil {
+				t.Fatalf("%s: %v", e.ID, err)
+			}
+			if got := stated.about(removed); len(got) != 3 || got[shnsdk.FrameHeaderETag] != `"v1"` {
+				t.Errorf("%s: %v, want every header kept", e.ID, got)
+			}
+			continue
+		}
 		edits++
 		if !slices.Contains(relay.EditDropsAnswerHeaders(relayEdits, e.ID), relay.ETagHeader) {
 			t.Errorf("%s leaves the ETag standing", e.ID)
@@ -325,7 +341,12 @@ func TestAnswerHeaderNotCarriedValues_Closed(t *testing.T) {
 			}
 		}
 	}
-	if !slices.Contains(AnswerHeaderNotCarriedValues, "ETag:"+AnswerHeaderDecodedFromGzip) || len(AnswerHeaderNotCarriedValues) != 3*len(names)+1 {
+	// The edit signal a gateway frames of its own edits is never left out for
+	// room, only as a list longer than a frame states (shnsdk.MaxFrameEdits).
+	if !slices.Contains(AnswerHeaderNotCarriedValues, shnsdk.FrameHeaderEdited+":"+AnswerHeaderValueNotCarriable) {
+		t.Errorf("%s:%s is not on the closed list", shnsdk.FrameHeaderEdited, AnswerHeaderValueNotCarriable)
+	}
+	if !slices.Contains(AnswerHeaderNotCarriedValues, "ETag:"+AnswerHeaderDecodedFromGzip) || len(AnswerHeaderNotCarriedValues) != 3*len(names)+1+1 {
 		t.Fatalf("%v", AnswerHeaderNotCarriedValues)
 	}
 }
@@ -353,7 +374,11 @@ func TestWriteRelayedAnswer_LeavesOutWhatCannotBeCarried(t *testing.T) {
 func TestRelayUnread_KeepsWhatTheAnswerStates(t *testing.T) {
 	up := upstreamReply{body: relay.NewBody([]byte(`{}`), relay.OriginUpstreamResponse), contentType: "application/fhir+json",
 		status: http.StatusCreated, headers: map[string]string{shnsdk.FrameHeaderETag: `"v1"`}}
-	got := relayUnread(context.Background(), up, RuleEOBDecision, nil).stated()
+	relayed, err := relayedAnswer(up, up.contentType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := relayUnread(context.Background(), up, relayed, RuleEOBDecision, nil).stated()
 	if got.status != http.StatusCreated || got.headers[shnsdk.FrameHeaderETag] != `"v1"` {
 		t.Fatalf("%+v", got)
 	}

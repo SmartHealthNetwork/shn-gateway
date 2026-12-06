@@ -34,6 +34,9 @@ func resourceRef(b []byte) (ref string, ok bool) {
 func orderRefOrFail(ctx context.Context, w http.ResponseWriter, order []byte) (string, bool) {
 	ref, ok := resourceRef(order)
 	if !ok {
+		// Read after the legs answered: this gateway's own failure to use
+		// what its system holds, never a refusal (answerUnusable).
+		exchangeOf(ctx).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(ctx, "the member's open order carries no identity in the system of record")})
 		return "", false
 	}

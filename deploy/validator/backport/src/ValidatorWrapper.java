@@ -43,8 +43,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
-// Modified from HAPI FHIR 8.10.0: explicit profile resolution is mandatory,
-// independently of the policy for in-band profile assertions.
+// Modified by Smart Health Network from HAPI FHIR v8.10.0 (unchanged upstream through v9.0.0): explicit
+// profile resolution is mandatory, independently of the policy for in-band profile assertions.
 class ValidatorWrapper {
 
 	private static final Logger ourLog = Logs.getTerminologyTroubleshootingLog();

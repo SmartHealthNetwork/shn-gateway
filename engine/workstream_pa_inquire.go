@@ -78,7 +78,8 @@ type pasInquiryFacts struct {
 // content by their level through readPASInquiryFacts. It stays as the
 // whole-strictness read the inquiry tests pin.
 func parsePASInquiryFacts(bundleJSON []byte) (pasInquiryFacts, int, string) {
-	return readPASInquiryFacts(bundleJSON, func(string) bool { return true })
+	facts, status, msg, _, _ := readPASInquiryFacts(bundleJSON, func(string) bool { return true })
+	return facts, status, msg
 }
 
 // readPASInquiryFacts reads a Da Vinci PAS inquiry request Bundle and binds it to
@@ -109,7 +110,13 @@ func parsePASInquiryFacts(bundleJSON []byte) (pasInquiryFacts, int, string) {
 // is not a preauthorization (RuleRequestShape), and
 // another patient named inside the inquiry (RulePatientMixed). A defect that
 // does not refuse leaves the inquiry bound to its Claim's patient.
-func readPASInquiryFacts(bundleJSON []byte, refuses func(rule string) bool) (pasInquiryFacts, int, string) {
+//
+// rule is the network rule a refusal that refuses whatever refuses answers is
+// made on (contentReadRule: authority, as no subject can be bound; integrity
+// for a repeated member name; limit past the relay's carrying limits); it is
+// "" for none, and for a defect refuses refused, whose own check named it;
+// reason is its registered reason, the answer's text.
+func readPASInquiryFacts(bundleJSON []byte, refuses func(rule string) bool) (pasInquiryFacts, int, string, string, refusalReason) {
 	var probe struct {
 		ResourceType string `json:"resourceType"`
 		Type         string `json:"type"`
@@ -131,13 +138,13 @@ func readPASInquiryFacts(bundleJSON []byte, refuses func(rule string) bool) (pas
 		} `json:"entry"`
 	}
 	if err := decodeContent(bundleJSON, &probe, &probeCore, func() bool { return refuses(RuleRequestShape) }); err != nil {
-		return pasInquiryFacts{}, http.StatusBadRequest, "parse inquiry bundle failed"
+		return pasInquiryFacts{}, http.StatusBadRequest, string(reasonPASInquiryUnreadable), contentReadRule(bundleJSON, &probeCore, err), reasonPASInquiryUnreadable
 	}
 	if probe.ResourceType != "Bundle" {
-		return pasInquiryFacts{}, http.StatusBadRequest, "PAS inquiry is not a Bundle"
+		return pasInquiryFacts{}, http.StatusBadRequest, string(reasonPASInquiryNotABundle), RefusalAuthority, reasonPASInquiryNotABundle
 	}
 	if probe.Type != "collection" && refuses(RuleRequestShape) {
-		return pasInquiryFacts{}, http.StatusBadRequest, "PAS inquiry Bundle is not a collection"
+		return pasInquiryFacts{}, http.StatusBadRequest, "PAS inquiry Bundle is not a collection", "", ""
 	}
 	var (
 		facts     pasInquiryFacts
@@ -159,7 +166,7 @@ func readPASInquiryFacts(bundleJSON []byte, refuses func(rule string) bool) (pas
 	}
 	for _, e := range probe.Entry {
 		if (len(e.Request) > 0 || len(e.Response) > 0) && refuses(RuleRequestShape) {
-			return pasInquiryFacts{}, http.StatusBadRequest, "PAS inquiry Bundle entries carry no request or response"
+			return pasInquiryFacts{}, http.StatusBadRequest, "PAS inquiry Bundle entries carry no request or response", "", ""
 		}
 		var head struct {
 			ResourceType string `json:"resourceType"`
@@ -176,7 +183,7 @@ func readPASInquiryFacts(bundleJSON []byte, refuses func(rule string) bool) (pas
 		if err := decodeContent(e.Resource, &head, &headCore, func() bool {
 			return headCore.ResourceType == "Patient" || refuses(RuleRequestShape)
 		}); err != nil {
-			return pasInquiryFacts{}, http.StatusBadRequest, "parse inquiry bundle entry failed"
+			return pasInquiryFacts{}, http.StatusBadRequest, string(reasonPASInquiryEntryUnreadable), contentReadRule(e.Resource, &headCore, err), reasonPASInquiryEntryUnreadable
 		}
 		if head.ResourceType == "Patient" && !entryParties[e.FullURL] {
 			// A Patient entry IS a patient reference target: its own identity
@@ -227,13 +234,13 @@ func readPASInquiryFacts(bundleJSON []byte, refuses func(rule string) bool) (pas
 			} `json:"patient"`
 		}
 		if err := decodeContent(e.Resource, &claim, &claimCore, func() bool { return refuses(RuleRequestShape) }); err != nil {
-			return pasInquiryFacts{}, http.StatusBadRequest, "parse inquiry Claim failed"
+			return pasInquiryFacts{}, http.StatusBadRequest, string(reasonPASInquiryClaimUnreadable), contentReadRule(e.Resource, &claimCore, err), reasonPASInquiryClaimUnreadable
 		}
 		if claim.Use != "preauthorization" && refuses(RuleRequestShape) {
-			return pasInquiryFacts{}, http.StatusBadRequest, "PAS inquiry Claim is not a preauthorization"
+			return pasInquiryFacts{}, http.StatusBadRequest, "PAS inquiry Claim is not a preauthorization", "", ""
 		}
 		if claim.Patient.Reference == "" {
-			return pasInquiryFacts{}, http.StatusBadRequest, "PAS inquiry Claim missing patient"
+			return pasInquiryFacts{}, http.StatusBadRequest, string(reasonPASInquiryClaimNoPatient), RefusalAuthority, reasonPASInquiryClaimNoPatient
 		}
 		facts.member, conforms, facts.noMember = pasPatientRefMember(doc, firstClaim(doc), claim.Patient.Reference)
 		if strings.HasPrefix(claim.Patient.Reference, "#") && !memberNamesNoOne(facts.member) {
@@ -243,22 +250,22 @@ func readPASInquiryFacts(bundleJSON []byte, refuses func(rule string) bool) (pas
 		}
 	}
 	if !claimSeen {
-		return pasInquiryFacts{}, http.StatusBadRequest, "PAS inquiry Bundle missing Claim.patient"
+		return pasInquiryFacts{}, http.StatusBadRequest, string(reasonPASInquiryNoClaimPatient), RefusalAuthority, reasonPASInquiryNoClaimPatient
 	}
 	// A Claim.patient that names no Patient by FHIR's reference grammar, or
 	// names it by an id that names no one, is bound to no one: the inquiry is
 	// read no further, and the binding refuses it on authority at every level
 	// (errMemberNamesNoOne), before any check of the inquiry's consistency.
 	if facts.noMember != nil {
-		return pasInquiryFacts{noMember: facts.noMember}, 0, ""
+		return pasInquiryFacts{noMember: facts.noMember}, 0, "", "", ""
 	}
 	if memberNamesNoOne(facts.member) {
-		return pasInquiryFacts{member: facts.member}, 0, ""
+		return pasInquiryFacts{member: facts.member}, 0, "", "", ""
 	}
 	// An id that names one Patient by structure but is not a FHIR id binds as
 	// written: whether to refuse it is the participant's conformance choice.
 	if !conforms && refuses(RuleRequestShape) {
-		return pasInquiryFacts{}, http.StatusBadRequest, msgInquiryPatientIDNotFHIRID
+		return pasInquiryFacts{}, http.StatusBadRequest, msgInquiryPatientIDNotFHIRID, "", ""
 	}
 	// An inquiry that names NO item line is accepted. A requester may ask by the
 	// authorization number alone — which the later prior-authorization lines carry
@@ -271,14 +278,14 @@ func readPASInquiryFacts(bundleJSON []byte, refuses func(rule string) bool) (pas
 	//
 	// The bind: one member across the whole Bundle.
 	if (len(members) != 1 || !members[facts.member]) && refuses(RulePatientMixed) {
-		return pasInquiryFacts{}, http.StatusForbidden, "inconsistent patient in PAS inquiry"
+		return pasInquiryFacts{}, http.StatusForbidden, "inconsistent patient in PAS inquiry", "", ""
 	}
 	// And no resource it carries, contained or nested, is or names another
 	// patient, as on the submit legs (pasCarriesAnotherPatient).
 	if pasCarriesAnotherPatient(bundleJSON, facts.member) && refuses(RulePatientMixed) {
-		return pasInquiryFacts{}, http.StatusForbidden, "inconsistent patient in PAS inquiry"
+		return pasInquiryFacts{}, http.StatusForbidden, "inconsistent patient in PAS inquiry", "", ""
 	}
-	return facts, 0, ""
+	return facts, 0, "", "", ""
 }
 
 // patientMemberFromRef is the Patient id a reference names by FHIR's
@@ -530,8 +537,9 @@ func claimResponseLookup(requesterHolder string, raw []byte) inquiryAnswerRespon
 // leg does, and relays whatever comes back with the payer's own media type.
 //
 // The only change it may make to the request is restoring the adaptive
-// addresses this payer issued (E-13); the answer is never edited, never
-// re-shaped and never certified by this gateway.
+// addresses this payer issued (E-13); the answer is never edited apart from
+// removing its system's Location (E-24), never re-shaped and never certified
+// by this gateway.
 func (n *nativeResponder) handlePASInquireNative(ctx context.Context, contract string, in relay.Body, requestFHIR []byte) (LegResult, error) {
 	const fhirJSON = "application/fhir+json"
 	forward, err := restoredRequest(in, fhirJSON, n.adaptiveRestore(ctx, in))
@@ -556,7 +564,11 @@ func (n *nativeResponder) handlePASInquireNative(ctx context.Context, contract s
 	// The payer answers in its OWN patient namespace, as it does on every other
 	// relayed leg, so the response member-fence stands down and only the answer's
 	// internal consistency is checked.
-	return LegResult{Response: relay.Exact(up.body, up.contentType), AnswerStatus: up.status, AnswerHeaders: up.headers, ResponseSubjectForeign: true}, nil
+	relayed, err := relayedAnswer(up, up.contentType)
+	if err != nil {
+		return LegResult{}, err
+	}
+	return LegResult{Response: relayed, AnswerStatus: up.status, AnswerHeaders: up.headers, ResponseSubjectForeign: true}, nil
 }
 
 // ---- the payer gateway's inbound handler ----
@@ -584,10 +596,13 @@ func (n *nativeResponder) handlePASInquireNative(ctx context.Context, contract s
 // answer this gateway cannot read, or whose subjects do not bind, is relayed exactly as the payer
 // sent it, and nothing is written from it.
 func (g *Gateway) handlePASInquireInbound(w http.ResponseWriter, r *http.Request, env shnsdk.Envelope, tok shnsdk.Token, bundleJSON []byte, answerTok string) {
-	facts, status, msg := readPASInquiryFacts(bundleJSON, func(rule string) bool {
+	facts, status, msg, rule, reason := readPASInquiryFacts(bundleJSON, func(rule string) bool {
 		return g.guard(r.Context(), KindContent, rule, bundleJSON)
 	})
 	if status != 0 {
+		if rule != "" {
+			exchangeOf(r.Context()).refusingFor(rule, reason)
+		}
 		g.refuseInbound(w, r, legPASClaimInquire, env, tok, answerTok, status, msg, nil)
 		return
 	}
@@ -685,7 +700,7 @@ func (g *Gateway) handlePASInquireInbound(w http.ResponseWriter, r *http.Request
 	stampTok := stampForBuiltAnswer(result, answerTok)
 	respBytes, status, msg := g.buildResponseLeg(r, "payer-coverage", "pas-inquire-response", "pas-claim-inquire", env.Metadata.CorrelationID,
 		result.Response, answerKey("pas-claim-inquire", relay.OutcomeAnswered),
-		g.successFrame(r.Context(), env.Metadata.Sender, result.stated(), result.ResponseContentType(), stampTok),
+		g.successFrame(r.Context(), env.Metadata.Sender, result.stated(), result.ResponseContentType(), stampTok, result.Response.Edits()),
 		tok.Subject, env.Metadata.Sender, "")
 	if status != 0 {
 		writeResponseLegFailure(w, status, msg)
@@ -942,10 +957,13 @@ func (g *Gateway) handlePASInquireIngress(w http.ResponseWriter, r *http.Request
 	// resolveSubjectPCI), an inquiry that cannot be read and routing refuse at
 	// every level; the inquiry's own shape and consistency (readPASInquiryFacts)
 	// are not checked at none, recorded at observe and refused at strict.
-	facts, status, msg := readPASInquiryFacts(body, func(rule string) bool {
+	facts, status, msg, rule, reason := readPASInquiryFacts(body, func(rule string) bool {
 		return g.guard(r.Context(), KindContent, rule, body)
 	})
 	if status != 0 {
+		if rule != "" {
+			exchangeOf(r.Context()).refusingFor(rule, reason)
+		}
 		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
@@ -988,13 +1006,16 @@ func (g *Gateway) handlePASInquireIngress(w http.ResponseWriter, r *http.Request
 		g.conformance().certify(leg, "provider-ingress", child, shnsdk.LineOf(observedTarget), requestObservation, responseObservation)
 	}()
 	observationContext := context.WithValue(r.Context(), certificationTargetKey{}, &observedTarget)
-	// A module client's inquiry is the gateway's own, sent as its module built it.
+	// A module client's inquiry is the gateway's own, sent as its module built
+	// it and framed as the gateway's own message is; a participant's is framed
+	// with the media type it declared.
 	request, ok := sealModuleRequest(w, builder, relay.Exact(relay.NewBody(body, relay.OriginIngressRequest), "application/fhir+json"), body)
 	if !ok {
 		return
 	}
 	g.notePASPayer(note, leg, child)
-	content := Content{WorkstreamType: workstreamPA, Payload: request, Carried: true, OnBehalf: builder != ""}
+	content := Content{WorkstreamType: workstreamPA, Payload: request, Carried: true, OnBehalf: builder != "",
+		MediaType: participantFHIRMediaType(builder, r)}
 	var stated statedAnswer
 	var answerType string
 	answer, err := g.OriginateLeg(withStatedAnswerSink(withAnswerMediaTypeSink(observationContext, &answerType), &stated), r, recipient, leg, pci, child, "", content)

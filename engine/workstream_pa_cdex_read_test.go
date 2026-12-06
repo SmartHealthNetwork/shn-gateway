@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -239,6 +240,7 @@ func (p *cdexRequestProvider) read(t *testing.T, leg, readPath string, hasPath b
 	if hasPath {
 		headers[shnsdk.FrameHeaderReadPath] = readPath
 	}
+	maps.Copy(headers, p.readFrame)
 	payload, err := shnsdk.EncodeHTTPFrameHeaders(http.StatusOK, headers, body)
 	if err != nil {
 		t.Fatal(err)

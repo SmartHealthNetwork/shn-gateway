@@ -333,19 +333,37 @@ func (g *Gateway) relayOriginationError(w http.ResponseWriter, err error) bool {
 	var refused *hubRefusalError
 	if errors.As(err, &refused) {
 		// The recipient answered, and its answer was refused on the way back:
-		// delivered, so the caller does not resend it blindly. The one
-		// routing refusal of an answer is its size.
+		// delivered, so the caller does not resend it blindly. A refusal of an
+		// answer for size is attested on limit. One on routing, from a gateway
+		// before shn-gateway v1.19.0 for size or from any for its system's
+		// cross-origin redirect, is answered as the recipient's gateway's
+		// refusal, never guessed to be size.
 		answerRefused := refused.reason == hubReasonAnswerTooLarge || refused.reason == hubReasonRecipientRefusedAnswer
 		if answerRefused && refused.delivered == "yes" {
-			if refused.reason == hubReasonAnswerTooLarge || refused.rule == RefusalRouting {
+			// The recipient's gateway had no room to hold its system's
+			// answer now: the only answer refusal that states a wait.
+			if refused.reason == hubReasonRecipientRefusedAnswer && refused.rule == answerSizeRule && refused.retryAfter > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(refused.retryAfter))
+				writeDeliveredMaybe(w, http.StatusBadGateway, deliveredYes, errAnswerAtCapacityDelivered)
+				return true
+			}
+			if refused.reason == hubReasonAnswerTooLarge || refused.rule == answerSizeRule {
 				writeAnswerTooLarge(w)
 				return true
 			}
+			// The Hub names no rule of the recipient's refusal: none can be
+			// named here (namesNoRule).
+			exchangeOfWriter(w).namesNoRule(siteRecipientRefusal)
 			writeDeliveredMaybe(w, http.StatusBadGateway, deliveredYes, errAnswerRefusedDelivered)
 			return true
 		}
 		switch refused.delivered {
 		case "yes":
+			// The Hub had no room to hold the recipient's answer now: its
+			// wait reaches the caller, beside the delivered answer.
+			if refused.retryAfter > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(refused.retryAfter))
+			}
 			writeDeliveredMaybe(w, http.StatusBadGateway, deliveredYes, "the recipient received this request and answered, but its answer was lost on the way back ("+
 				refused.reason+"); it may have acted on the request: check its outcome before resending")
 		case "unknown":
@@ -374,6 +392,7 @@ func (g *Gateway) relayOriginationError(w http.ResponseWriter, err error) bool {
 			// The recipient's gateway refused the forward at its edge: say whose
 			// refusal it was, with its status and nothing of its body.
 			if code, ok := strings.CutPrefix(refused.reason, recipientRefusedPrefix); ok {
+				exchangeOfWriter(w).namesNoRule(siteRecipientRefusal)
 				writeJSON(w, http.StatusBadGateway, map[string]string{"error": "the recipient's gateway refused the exchange " + code})
 				return true
 			}
@@ -405,6 +424,13 @@ func (g *Gateway) relayOriginationError(w http.ResponseWriter, err error) bool {
 	var lost *answerLostError
 	if errors.As(err, &lost) && lost.tooLarge {
 		writeAnswerTooLarge(w)
+		return true
+	}
+	// This gateway had no room to hold the answer now: delivered, with its
+	// wait beside it.
+	if errors.As(err, &lost) && lost.atCapacity {
+		w.Header().Set("Retry-After", strconv.Itoa(bodyBudgetRetryAfter))
+		writeDeliveredMaybe(w, http.StatusBadGateway, deliveredYes, errAnswerHeldNoRoom)
 		return true
 	}
 	// Refused once verified as the recipient's own answer (its token, its

@@ -19,6 +19,9 @@ func editRows() []Edit {
 		if slices.Contains(queryEdits, id) {
 			row.Role, row.Kind = RoleRecipient, EditKindRewriteQuery
 		}
+		if slices.Contains(headerRemovals, id) {
+			row.Role, row.Direction, row.Kind, row.Header = RoleRecipient, DirectionResponse, EditKindRemoveHeader, "Location"
+		}
 		rows = append(rows, row)
 	}
 	return rows

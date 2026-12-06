@@ -183,11 +183,11 @@ func (n *nativeResponder) emitDiagnosticDetail(ctx context.Context, kind string,
 	e.Headers, e.HeadersComplete = diagnosticHeaders(headers)
 	n.diagnostic(e)
 }
-func diagnosticReadDetail(err error, n int) string {
+func diagnosticReadDetail(err error, n, limit int) string {
 	if err != nil {
 		return "read failed; observed prefix only"
 	}
-	if n >= maxPartnerBody {
+	if n >= limit {
 		return "read limit reached; completeness unknown"
 	}
 	return ""

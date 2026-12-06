@@ -18,15 +18,19 @@ func accessLineFor(r engine.ExchangeRecord) diagnostics.AccessLine {
 	line := diagnostics.AccessLine{
 		Time: r.Start.UTC(), CorrelationID: r.CorrelationID, Trace: r.Trace, CallID: r.CallID,
 		Direction: r.Direction, Route: r.Route, Method: r.Method, Exchange: r.Exchange, Operation: r.Operation,
-		ContractLine: r.ContractLine, AnswerLine: r.AnswerLine, LineCarried: r.LineCarried, Sender: r.Sender, Recipient: r.Recipient,
+		ContractLine: r.ContractLine, AnswerLine: r.AnswerLine, IssuerMatch: r.IssuerMatch, LineCarried: r.LineCarried, Sender: r.Sender, Recipient: r.Recipient,
 		RequestCiphertextHash: r.RequestCiphertextHash, ResponseCiphertextHash: r.ResponseCiphertextHash,
 		Outcome: r.Outcome, Status: r.Status, LatencyMs: r.Latency.Milliseconds(),
 		Findings:   diagnostics.AccessFindings{Count: r.Findings.Count, Refused: r.Findings.Refused, Kinds: r.Findings.Kinds, Deferred: r.Findings.Deferred},
 		RelayEdits: r.Edits, Ownership: r.Ownership, Builder: r.Builder, HubDelivered: r.HubDelivered,
 		RequestEdits: r.RequestEdits, AnswerOwnership: r.AnswerOwnership, AnswerBuilder: r.AnswerBuilder, AnswerEdits: r.AnswerEdits,
-		EditsNotMade:            r.EditsNotMade,
-		AnswerHeadersNotCarried: r.AnswerHeadersNotCarried,
-		ReadsFailed:             r.ReadsFailed,
+		EditsNotMade:             r.EditsNotMade,
+		AnswerHeadersNotCarried:  r.AnswerHeadersNotCarried,
+		RequestHeadersNotCarried: r.RequestHeadersNotCarried,
+		AnswerEditsStated:        r.AnswerEditsStated,
+		AnswerEditsUnregistered:  r.AnswerEditsUnregistered,
+		AnswerEditsNotParsed:     r.AnswerEditsNotParsed,
+		ReadsFailed:              r.ReadsFailed,
 	}
 	if r.Outcome == engine.ExchangeRefused {
 		line.Refusal = &diagnostics.AccessRefusal{By: r.RefusedBy, Rule: r.Rule, Stage: r.RefusalStage, Reason: r.RefusalReason}

@@ -105,7 +105,7 @@ func TestCoverageEntryParty_RequestWalkersAgree(t *testing.T) {
 						t.Fatal("the walk read the parent's entry, no party, as no patient")
 					}
 					if fixture == "inquiry" && !party {
-						if _, status, _ := readPASInquiryFacts(body, strict); status == 0 {
+						if _, status, _, _, _ := readPASInquiryFacts(body, strict); status == 0 {
 							t.Fatal("the inquiry bind read the parent's entry, no party, as no member")
 						}
 					}

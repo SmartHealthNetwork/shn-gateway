@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 
 	"github.com/SmartHealthNetwork/shn-gateway/engine/relay"
 	vocab "github.com/SmartHealthNetwork/shn-gateway/recording"
@@ -147,7 +148,19 @@ func (g *Gateway) writeAnswer(w http.ResponseWriter, status int, contentType str
 		w.Header().Set(name, value)
 	}
 	if k.Role == relay.RoleRequester && k.Direction == relay.DirectionResponse {
+		// The answering side's gateway's edits first, in the order made,
+		// then this gateway's own.
+		// They are recorded as disclosed, so an answer refused after it was
+		// read, or one built in its place, records none.
+		// Tokens of a signal this gateway could not parse follow its own, as
+		// stated.
+		x := exchangeOfWriter(w)
+		stated, notParsed := x.statedAnswerEdits()
+		disclosed := setStatedEditsHeader(w.Header(), stated, p)
 		setEditedHeader(w.Header(), p)
+		if setNotParsedEditsHeader(w.Header(), notParsed, p) || disclosed {
+			x.answerEditsDisclosed(stated, unregisteredEdits(stated), len(notParsed))
+		}
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
@@ -193,10 +206,17 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 //
 // A refusal before any leg was answered states no delivery: it is written as
 // before.
+//
+// Every answer it writes is marked the network's (RefusalHeader), with the
+// mark its call settles (refusalMarkOf); an OperationOutcome also names it in
+// its first issue's coding (markRefusal). Any other body, a CDS Hooks route's
+// JSON error among them, is unchanged: the header alone marks it.
 func writeRefusal(w http.ResponseWriter, status int, v any, delivered deliveredMaybe) {
 	if recipientMayHaveActed(w) {
 		delivered = deliveredYes
 	}
+	mark := refusalMarkOf(w, status, v)
+	marksBody := exchangeOfWriter(w).marksBody()
 	contentType := "application/json"
 	if isFHIROperation(w) {
 		v = fhirOperationValue(status, v)
@@ -208,6 +228,12 @@ func writeRefusal(w http.ResponseWriter, status int, v any, delivered deliveredM
 	} else {
 		b = nil
 	}
+	// A route that keeps no record keeps its body: the header alone marks it.
+	if marksBody {
+		if marked := markRefusal(b, mark); marked != nil {
+			b = marked
+		}
+	}
 	if delivered != "" {
 		w.Header().Set(HubDeliveredHeader, string(delivered))
 		if marked, problem := markDelivered(b, status, delivered); marked != nil {
@@ -217,13 +243,14 @@ func writeRefusal(w http.ResponseWriter, status int, v any, delivered deliveredM
 			}
 		}
 	}
-	writeRefusalBody(w, status, contentType, b)
+	writeRefusalBody(w, status, contentType, b, mark)
 }
 
 // writeRefusalBody writes b, a refusal this gateway built itself, as its
-// answer: authored by the gateway's refusal builder and transmitted under the
-// writer's refusal key, so the exchange record holds what was sent.
-func writeRefusalBody(w http.ResponseWriter, status int, contentType string, b []byte) {
+// answer, marked the network's with mark (RefusalHeader): authored by the
+// gateway's refusal builder and transmitted under the writer's refusal key,
+// so the exchange record holds what was sent.
+func writeRefusalBody(w http.ResponseWriter, status int, contentType string, b []byte, mark string) {
 	k, g := refusalKey(w)
 	p, perr := relay.Authored(relay.BuilderGatewayRefusal, b, contentType)
 	if perr == nil {
@@ -231,12 +258,17 @@ func writeRefusalBody(w http.ResponseWriter, status int, contentType string, b [
 	}
 	if perr != nil {
 		// The refusal itself was refused: answer a bare 500 rather than
-		// recurse.
+		// recurse, this gateway's own fault.
 		g.ownershipRefused(k, perr)
+		// The gateway's own failure, as it is marked; a record already
+		// attested stays final (settle).
+		exchangeOfWriter(w).ownFailure()
+		w.Header().Set(RefusalHeader, RefusalMarkFault)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	exchangeOfWriter(w).answered(p)
+	w.Header().Set(RefusalHeader, mark)
 	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
@@ -273,8 +305,19 @@ func (g *Gateway) responderFailed(w http.ResponseWriter, r *http.Request, leg in
 	// The system's answer was over the limit: refused, never relayed cut
 	// short, as delivered (the system answered and may have acted).
 	if errors.Is(err, errAnswerTooLarge) {
-		exchangeOf(r.Context()).refused(RefusalRouting)
-		attestAnswerRefused(w, RefusalRouting, errResponseTooLarge)
+		logResponderAnswerRefused(r.Context(), leg.tx, errResponseTooLarge, env.Metadata.CorrelationID, err)
+		exchangeOf(r.Context()).refused(answerSizeRule)
+		attestAnswerRefused(w, answerSizeRule, errResponseTooLarge)
+		return
+	}
+	// The system's answer was over 8 MiB and this gateway had no room to hold
+	// it now: refused as delivered on the same rule, with this gateway's
+	// wait. Never a 503: the system answered and may have acted.
+	if errors.Is(err, errAnswerAtCapacity) {
+		logResponderAnswerRefused(r.Context(), leg.tx, refusalAnswerAtCapacity, env.Metadata.CorrelationID, err)
+		exchangeOf(r.Context()).refused(answerSizeRule)
+		w.Header().Set("Retry-After", strconv.Itoa(bodyBudgetRetryAfter))
+		attestAnswerRefused(w, answerSizeRule, refusalAnswerAtCapacity)
 		return
 	}
 	// The system redirected the forward from https to http, and the hop was
@@ -395,6 +438,9 @@ func withNativeForward(ctx context.Context) context.Context {
 type upstreamFailure struct {
 	err  error
 	sent bool
+	// answerRead is how many bytes of the system's answer were read before
+	// it was refused for its size or for room, for the refusal's log line.
+	answerRead int64
 	// timedOut: the call ran past the responder's own deadline
 	// (WithBackendDeadline) while the request was still live.
 	timedOut bool

@@ -34,3 +34,11 @@ func RelayEditReceivedBy(id relay.EditID) (relay.Role, bool) {
 func headerEdited(src relay.Payload, id relay.EditID, header, value string, in relay.HeaderInputs) (relay.Payload, error) {
 	return relay.HeaderEdited(relayEdits, src, id, header, value, in)
 }
+
+// headerRemoved is relay.HeaderRemoved over the gateway's own registry
+// (relayEdits): the header id's row removes, checked again by the core. It is
+// the one production call of relay.HeaderRemoved
+// (TestHeaderRemovedIsCalledOnlyFromTheRegistryWrapper).
+func headerRemoved(src relay.Payload, id relay.EditID, header string) (relay.Payload, error) {
+	return relay.HeaderRemoved(relayEdits, src, id, header)
+}

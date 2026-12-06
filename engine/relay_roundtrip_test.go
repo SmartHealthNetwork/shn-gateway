@@ -61,7 +61,9 @@ type relaySubstrate struct {
 	sentNames []string  // each request envelope's transaction type, as the gateway sent it
 	result    LegResult // seal target for /route; meaningful only when set==true
 	set       bool      // false until the test calls setResult (falls back to default success cards)
-	routeHits int       // count of handleRoute calls — the version-filter refusal test asserts this stays 0 (fail-closed BEFORE any Hub round-trip)
+	// routeHeaders are each /route request's headers, in order.
+	routeHeaders []http.Header
+	routeHits    int // count of handleRoute calls — the version-filter refusal test asserts this stays 0 (fail-closed BEFORE any Hub round-trip)
 
 	// mutateResp, if set, transforms the sealed response-leg wire bytes AFTER
 	// sealForProvider succeeds and BEFORE they're wrapped into the stub's HTTP
@@ -117,6 +119,9 @@ func (s *relaySubstrate) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return s.handleAuthorize(body)
 	case strings.HasSuffix(path, "/route"):
+		s.mu.Lock()
+		s.routeHeaders = append(s.routeHeaders, req.Header.Clone())
+		s.mu.Unlock()
 		return s.handleRoute(body)
 	default:
 		return errResp("unexpected stub call to " + path), nil

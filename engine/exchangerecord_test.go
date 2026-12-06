@@ -296,6 +296,9 @@ func TestExchangeRecord_IngressHubOutcomes(t *testing.T) {
 	}{
 		{"replay", hubAnswers{status: 409, reason: "replay detected", delivered: "no"}, ExchangeRefused, RefusedByHub, RefusalReplay},
 		{"large envelope budget", hubAnswers{status: 503, reason: "large envelope budget exhausted", delivered: "no"}, ExchangeRefused, RefusedByHub, RefusalRouting},
+		// The same reason on an answer the Hub had no room to hold: a
+		// refusal of an answer for room, on limit (answerSizeRule).
+		{"large envelope budget, an answer", hubAnswers{status: 502, reason: "large envelope budget exhausted", delivered: "yes"}, ExchangeRefused, RefusedByHub, answerSizeRule},
 		{"a Hub instance not yet ready", hubAnswers{status: 503, reason: "registry not yet loaded", delivered: "no"}, ExchangeRefused, RefusedByHub, RefusalRouting},
 		{"authority", hubAnswers{status: 403, reason: "authz token verification failed", delivered: "no"}, ExchangeRefused, RefusedByHub, RefusalAuthority},
 		// The Hub answers this one alike from its check of the token's patient
@@ -378,18 +381,23 @@ func TestExchangeRecord_Panics(t *testing.T) {
 	}
 }
 
-// Unset, the seam is not there: the handler gets the writer it was given,
-// under only the call's delivery mark, which a requester's call has whether
-// or not its exchange is recorded (deliveryMark).
-func TestExchangeRecord_UnsetIsAbsent(t *testing.T) {
+// Unset, nothing is emitted, but the call is still settled: the mark a
+// refusal carries on the wire is read from its settlement, so it never
+// depends on whether the gateway is observed (refusalMarkOf). The refusal
+// below names its rule and is marked with it.
+func TestExchangeRecord_UnsetIsNeverEmittedButStillMarks(t *testing.T) {
 	g := &Gateway{}
 	w := httptest.NewRecorder()
 	g.recordExchange(RoutePAS, DirectionIngress, func(got http.ResponseWriter, r *http.Request) {
-		d, ok := got.(*deliveryWriter)
-		if !ok || d.ResponseWriter != http.ResponseWriter(w) || exchangeOf(r.Context()) != nil || exchangeOfWriter(got) != nil {
-			t.Fatal("the unset seam wrapped the call: want only the delivery mark's writer")
+		if exchangeOf(r.Context()) == nil || exchangeOfWriter(got) == nil {
+			t.Fatal("the unset seam kept no recorder: a refusal could not be marked from its settlement")
 		}
+		exchangeOf(r.Context()).refused(RefusalConsent)
+		writeJSON(got, http.StatusForbidden, map[string]string{"error": "no consent"})
 	})(w, httptest.NewRequest(http.MethodPost, "/", nil))
+	if got := w.Header().Get(RefusalHeader); w.Code != http.StatusForbidden || got != RefusalConsent {
+		t.Fatalf("answer %d marked %q, want 403 marked %s with nothing observing the record", w.Code, got, RefusalConsent)
+	}
 }
 
 // A payload the ownership table refuses is this gateway's fidelity refusal.
@@ -2599,12 +2607,12 @@ func TestExchangeClosedLists_Pinned(t *testing.T) {
 		return out
 	}
 	wantKinds := []string{"coverage-eligibility", "dtr-questionnaire-fetch", "federated-query", "patient-dtr",
-		"crd-order-select", "crd-order-dispatch", "pas-claim", "pas-claim-update", "pas-claim-inquire", "cdex-attachment-submit", "cdex-attachment-request", "cdex-task-status", "cdex-task-subscribe", "cdex-task-signal", "pas-subscription-subscribe", "pas-subscription-signal", "pas-subscription-notify", ExchangeOther}
+		"crd-order-select", "crd-order-dispatch", "pas-claim", "pas-claim-update", "pas-claim-inquire", "cdex-attachment-submit", "cdex-attachment-request", "cdex-task-status", "cdex-task-subscribe", "cdex-task-signal", "pas-subscription-subscribe", "pas-subscription-signal", "pas-subscription-notify", "dtr-valueset-expand", "dtr-questionnaire-error-log", ExchangeOther}
 	wantKinds = append(wantKinds, profileLegs()...)
 	if got := asSet(ExchangeKinds); !slices.Equal(got, asSet(wantKinds)) {
 		t.Errorf("ExchangeKinds %v, want %v", got, asSet(wantKinds))
 	}
-	wantRoutes := []string{RouteCRD, RouteDTR, RoutePAS, RoutePASInquire, RouteEligibility, RouteCDexSubmit, RouteCDexReturnSubmit, RouteCDexRequestBase, RouteCDexRequest, RouteCDexReadBase, RouteCDexRead, RouteCDexSubscriptionBase, RouteCDexSubscription, RouteCDexNotify, RoutePASSubscription, RoutePASSubscriptionBase, RoutePASNotify, RouteFederatedQuery, RouteSubstrateInbound, ExchangeOther,
+	wantRoutes := []string{RouteCRD, RouteDTR, RoutePAS, RoutePASInquire, RouteEligibility, RouteCDexSubmit, RouteCDexReturnSubmit, RouteCDexRequestBase, RouteCDexRequest, RouteCDexReadBase, RouteCDexRead, RouteCDexSubscriptionBase, RouteCDexSubscription, RouteCDexNotify, RoutePASSubscription, RoutePASSubscriptionBase, RoutePASNotify, RouteDTRExpand, RouteDTRErrorLog, RouteFederatedQuery, RouteSubstrateInbound, ExchangeOther,
 		// On-behalf building's origination routes, each recorded under its
 		// path's name (the local cancel, pending and reset routes record
 		// nothing).

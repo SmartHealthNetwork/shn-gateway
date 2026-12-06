@@ -46,6 +46,15 @@ type AccessLine struct {
 	// inbound leg, and from a gateway that does not record it; a reader then
 	// keeps its own reading of the line (the leg's seal).
 	AnswerLine string `json:"answerLine,omitempty"`
+	// IssuerMatch is how a DTR call at the provider's plain base, which names
+	// no payer, was routed by the record of which payer issued each
+	// questionnaire canonical the gateway carried (engine.ExchangeIssuerMatches):
+	// "canonical" when each canonical it named that the record held was
+	// matched by its url and version, "url" when one it named with no version
+	// was matched by its url alone, across every version recorded. Routing by
+	// issuer knows only the issuers the gateway recorded. Absent on every other call, and from a
+	// gateway before shn-gateway v1.19.0.
+	IssuerMatch string `json:"issuerMatch,omitempty"`
 	// LineCarried says where the leg was carried between two IG lines with
 	// nothing translated, the network's default from shn-gateway v0.62.0
 	// (engine.LineCarriedValues): "request" when the request went to, or came
@@ -133,6 +142,24 @@ type AccessLine struct {
 	// that could not be carried, with why
 	// (engine.ExchangeRecord.AnswerHeadersNotCarried), never its value.
 	AnswerHeadersNotCarried []string `json:"answerHeadersNotCarried,omitempty"`
+	// RequestHeadersNotCarried names each preference of the participant's
+	// request (Prefer, Accept, format) that was not carried to the recipient,
+	// with why (engine.ExchangeRecord.RequestHeadersNotCarried,
+	// engine.RequestHeaderNotCarriedValues), never its value. The request went
+	// through without it. Absent when empty. Evolving.
+	RequestHeadersNotCarried []string `json:"requestHeadersNotCarried,omitempty"`
+	// AnswerEditsStated are the registered edits the answering side's
+	// gateway stated it made on the answer, by id as stated
+	// (engine.ExchangeRecord.AnswerEditsStated), and AnswerEditsUnregistered
+	// those of them this gateway's registry does not hold, disclosed by id.
+	// Each is absent when empty. Evolving.
+	AnswerEditsStated       []string `json:"answerEditsStated,omitempty"`
+	AnswerEditsUnregistered []string `json:"answerEditsUnregistered,omitempty"`
+	// AnswerEditsNotParsed counts the tokens of a stated edit signal the
+	// gateway could not parse as edit ids, disclosed as stated
+	// (engine.ExchangeRecord.AnswerEditsNotParsed).
+	// Absent when zero. Evolving.
+	AnswerEditsNotParsed int `json:"answerEditsNotParsed,omitempty"`
 	// ReadsFailed is the error class of each read of the participant's system
 	// of record that failed while the answer was still built from what could
 	// be read, one per failed read, in read order

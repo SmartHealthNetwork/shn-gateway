@@ -107,6 +107,12 @@ func TestCDexTaskLocation_TheProvidersGatewayFramesTheTail(t *testing.T) {
 				if rec.Outcome != ExchangeAnswered {
 					t.Fatalf("record %s, want the leg answered", rec.Outcome)
 				}
+				// The Task's Location is E-16's to carry, as its tail: the
+				// provider's answer is relayed exactly, and never edited by
+				// the removal of an answer's Location (E-24).
+				if rec.AnswerOwnership != "relayed" || len(rec.AnswerEdits) != 0 {
+					t.Fatalf("answer %s with edits %v, want the provider's answer relayed exactly", rec.AnswerOwnership, rec.AnswerEdits)
+				}
 			})
 		}
 	}

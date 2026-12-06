@@ -54,6 +54,9 @@ const noCoverageInRequestOrSoR = "no coverage in request or system of record"
 const (
 	msgCRDLineUnchanged = "the CDS Hooks request cannot be carried to the payer's line unchanged"
 	msgDTRLineUnchanged = "the questionnaire-package request cannot be carried to the payer's line unchanged"
+	// msgDTRCallLineUnchanged: the same, for a DTR client's $expand or error
+	// report.
+	msgDTRCallLineUnchanged = "the DTR call cannot be carried to the payer's line unchanged"
 )
 
 // crdIngressRecipient routes a prepared CDS Hooks request by the coverage it
@@ -138,7 +141,15 @@ func (g *Gateway) handleIngressMetadata(w http.ResponseWriter, _ *http.Request) 
 	// through the same accessor selection and the registry stamp read — a gateway
 	// cannot advertise one set and route on another.
 	b, err := shnsdk.BuildProviderIngressCapabilityStatement(g.cfg.Clock(), g.declaredContractVersions())
+	if err == nil {
+		// The ingress serves a DTR client's ValueSet $expand and
+		// $log-questionnaire-errors report (workstream_pa_dtr_terminology.go),
+		// so it states them.
+		b, err = shnsdk.WithDTRExpandAndErrorLog(b)
+	}
 	if err != nil {
+		// The gateway's own fault: marked so, the text answer kept.
+		w.Header().Set(RefusalHeader, RefusalMarkFault)
 		http.Error(w, "capability statement build failed", http.StatusInternalServerError)
 		return
 	}
@@ -178,7 +189,8 @@ func (g *Gateway) handleCRDIngress(w http.ResponseWriter, r *http.Request) {
 	}
 	svc, offered, known := g.advertisedCDSServiceByID(r.PathValue("id"))
 	if !known {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown CDS service " + strconv.Quote(r.PathValue("id")), "offered": offered})
+		exchangeOf(r.Context()).refusedFor(RefusalRouting, reasonCRDUnknownService)
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": string(reasonCRDUnknownService) + " " + strconv.Quote(r.PathValue("id")), "offered": offered})
 		return
 	}
 	legType := svc.Leg
@@ -206,7 +218,8 @@ func (g *Gateway) handleCRDIngress(w http.ResponseWriter, r *http.Request) {
 	// the wrong type when the request is read for its subject below.
 	err := decodeMessage(body, &head)
 	if err != nil && !valueTypeError(err) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "parse cds request failed"})
+		exchangeOf(r.Context()).refusingFor(unreadableRule(err), reasonCRDRequestUnreadable)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": string(reasonCRDRequestUnreadable)})
 		return
 	}
 	// A hook other than the service's is the request's own shape: below strict
@@ -246,6 +259,11 @@ func (g *Gateway) handleCRDIngress(w http.ResponseWriter, r *http.Request) {
 	// payor Organization read routing made. A request refused above builds
 	// nothing and sends nothing.
 	if status, msg := g.carryFHIRServerCoverage(&prepared); status != 0 {
+		if isFillFenced(msg) {
+			// What the carry writes is inserted (E-07): its fence is the
+			// fidelity of this gateway's own edit.
+			recordAnotherPatients(r.Context(), true)
+		}
 		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
@@ -709,8 +727,10 @@ func (g *Gateway) handlePASIngress(w http.ResponseWriter, r *http.Request) {
 		g.conformance().certify(leg, "provider-ingress", child, shnsdk.LineOf(observedTarget), requestObservation, responseObservation)
 	}()
 	observationContext := context.WithValue(r.Context(), certificationTargetKey{}, &observedTarget)
-	// The participant's Bundle is carried exactly as it arrived; a module
-	// client's is the gateway's own, sent as its module built it.
+	// The participant's Bundle is carried exactly as it arrived, and the media
+	// type it declared is framed with it (Content.MediaType); a module
+	// client's is the gateway's own, sent as its module built it, and framed
+	// as the gateway's own message is, application/fhir+json.
 	request, ok := sealModuleRequest(w, builder, relay.Exact(relay.NewBody(body, relay.OriginIngressRequest), "application/fhir+json"), body)
 	if !ok {
 		return
@@ -727,7 +747,8 @@ func (g *Gateway) handlePASIngress(w http.ResponseWriter, r *http.Request) {
 		g.observeLegRefused(leg, child, recipient, err)
 	} else {
 		crJSON, err = g.OriginateLeg(withStatedAnswerSink(withAnswerMediaTypeSink(observationContext, &answerType), &stated), r, recipient, leg, pci, child, "",
-			Content{WorkstreamType: workstreamPA, Payload: request, Carried: true, OnBehalf: builder != "", ProfileID: lineToken})
+			Content{WorkstreamType: workstreamPA, Payload: request, Carried: true, OnBehalf: builder != "", ProfileID: lineToken,
+				MediaType: participantFHIRMediaType(builder, r)})
 	}
 	responseObservation = append([]byte(nil), crJSON...)
 	var relayed *RelayError
@@ -849,6 +870,11 @@ func (g *Gateway) carriedAnswerRefused(ctx context.Context, w http.ResponseWrite
 	if status == http.StatusUnprocessableEntity {
 		status, msg = http.StatusBadGateway, "ingress validation failed"
 	}
+	if status >= http.StatusInternalServerError && status != http.StatusBadGateway {
+		// A check that could not run: the gateway's own failure, not a
+		// refusal of the answer.
+		exchangeOf(ctx).ownFailure()
+	}
 	writeJSON(w, status, map[string]string{"error": msg})
 	return true
 }
@@ -903,4 +929,16 @@ func cdsAnswerMediaType(stated string, systemStated bool) string {
 func (g *Gateway) framesItsSystemsAnswerType(recipient string) bool {
 	entry, ok := g.cfg.Reg.Lookup(recipient)
 	return ok && shnsdk.SupportsRequestFrameV1OpSub(entry.RequestFrames)
+}
+
+// participantFHIRMediaType is the media type a PAS request from the
+// participant's own system is framed with: the FHIR JSON type it declared
+// (carriedFHIRMediaType). A module ingress client's request (builder set) is
+// the gateway's own message, sealed as application/fhir+json, so it frames
+// none of its own and is framed as that.
+func participantFHIRMediaType(builder relay.BuilderID, r *http.Request) string {
+	if builder != "" {
+		return ""
+	}
+	return carriedFHIRMediaType(r.Header.Get("Content-Type"))
 }

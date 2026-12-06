@@ -300,6 +300,7 @@ type subFrame struct {
 	request, endpoint, channel string
 	contentType, ifMatch       string
 	prefer                     string
+	accept, format             string // the requester's preferences (requestpreferences.go)
 	body                       []byte
 	raw                        []byte // the frame exactly, in place of one built from the rest
 
@@ -332,7 +333,7 @@ func (p *cdexRequestProvider) subscribe(t *testing.T, f subFrame) subAnswer {
 	headers := map[string]string{}
 	for k, v := range map[string]string{shnsdk.FrameHeaderSubscriptionRequest: f.request, shnsdk.FrameHeaderSubscriptionEndpoint: f.endpoint,
 		shnsdk.FrameHeaderSubscriptionChannel: f.channel, "Content-Type": f.contentType, shnsdk.FrameHeaderIfMatch: f.ifMatch,
-		shnsdk.FrameHeaderPrefer: f.prefer} {
+		shnsdk.FrameHeaderPrefer: f.prefer, shnsdk.FrameHeaderAccept: f.accept, shnsdk.FrameHeaderFormat: f.format} {
 		if v != "" {
 			headers[k] = v
 		}
@@ -1851,10 +1852,11 @@ func TestCDexSubscribe_RefusalsByPrimitive(t *testing.T) {
 }
 
 // The subscription headers are defined on the subscribe leg alone: framed on
-// the payer's read of its Task, they are refused 400, on message integrity.
+// the payer's read of its Task, they are refused 400, on message integrity. A
+// Prefer there is the requester's preference, carried (requestpreferences.go).
 func TestCDexSubscribe_TheHeadersOnAnotherLegAreRefused(t *testing.T) {
 	for _, level := range allLevels {
-		for _, h := range []string{shnsdk.FrameHeaderSubscriptionRequest, shnsdk.FrameHeaderSubscriptionEndpoint, shnsdk.FrameHeaderSubscriptionChannel, shnsdk.FrameHeaderIfMatch, shnsdk.FrameHeaderPrefer} {
+		for _, h := range []string{shnsdk.FrameHeaderSubscriptionRequest, shnsdk.FrameHeaderSubscriptionEndpoint, shnsdk.FrameHeaderSubscriptionChannel, shnsdk.FrameHeaderIfMatch} {
 			t.Run(level.String()+"/"+h, func(t *testing.T) {
 				sys := newSubStore(t)
 				p := newSubProvider(t, level, sys, func(c *Config) { c.ProviderCDexReadScope, c.ProviderCDexReadClient = "system/Task.r", sys.srv.Client() })
@@ -1866,8 +1868,6 @@ func TestCDexSubscribe_TheHeadersOnAnotherLegAreRefused(t *testing.T) {
 					f.endpoint = "a.b"
 				case shnsdk.FrameHeaderIfMatch:
 					f.ifMatch = `W/"1"`
-				case shnsdk.FrameHeaderPrefer:
-					f.prefer = "return=minimal"
 				default:
 					f.channel = "a.b"
 				}

@@ -319,6 +319,10 @@ type config struct {
 
 	PayerDavinciBackendHeadersRaw string
 	PayerDavinciBackendHeaders    http.Header
+	// PayerDavinciBackendHeadersDropped are the names the setting set that
+	// this gateway sets itself and drops, with a boot warning
+	// (backendHeaderDroppedLines).
+	PayerDavinciBackendHeadersDropped []string
 	// PayerDavinciBackendCorrelationOff stops the leg's id being sent to the
 	// payer's own system as X-Correlation-Id (PAYER_DAVINCI_BACKEND_CORRELATION=off),
 	// for a system that validates that header its own way. Default: sent.
@@ -1181,11 +1185,11 @@ func loadConfig(getenv func(string) string) (config, error) {
 		if cfg.PayerDavinciBaseURL == "" {
 			return config{}, fmt.Errorf("gateway: PAYER_DAVINCI_BACKEND_HEADERS set requires PAYER_DAVINCI_BASE_URL")
 		}
-		h, err := parseBackendHeaders(raw)
+		h, dropped, err := parseBackendHeaders(raw)
 		if err != nil {
 			return config{}, fmt.Errorf("gateway: PAYER_DAVINCI_BACKEND_HEADERS: %w", err)
 		}
-		cfg.PayerDavinciBackendHeaders = h
+		cfg.PayerDavinciBackendHeaders, cfg.PayerDavinciBackendHeadersDropped = h, dropped
 	}
 	switch cfg.payerDavinciBackendCorrelationRaw {
 	case "", "on":
@@ -1323,13 +1327,29 @@ func loadConfig(getenv func(string) string) (config, error) {
 		// Each route the provider ingress mounts takes its own scope, or the
 		// umbrella (engine.ProviderUmbrellaScope): a client registering a
 		// scope on one of their resource types that SMART does not spell is
-		// a registration error (engine.CheckProviderIngressScopes). One that
+		// a registration error (engine.CheckProviderIngressScopes), except on
+		// a type whose route came in a minor release: a registration that
+		// started before it still starts, warned of here, and the scope
+		// permits nothing (engine.ProviderBootWarnedScopeResources). One that
 		// can be granted no scope any route takes starts, and is refused
 		// 403 on each route; it is said once here.
-		resources := engine.RouteScopeResources()
+		refused, warned := engine.ProviderBootRefusedScopeResources(), engine.ProviderBootWarnedScopeResources()
 		for id, c := range clients {
-			if err := engine.CheckProviderIngressScopes(c.Scopes, resources); err != nil {
+			if err := engine.CheckProviderIngressScopes(c.Scopes, refused); err != nil {
 				return config{}, fmt.Errorf("gateway: ingress client %q: %w", id, err)
+			}
+			for _, resource := range warned {
+				for _, scope := range c.Scopes {
+					err := engine.CheckProviderIngressScopes([]string{scope}, []string{resource})
+					if err == nil {
+						continue
+					}
+					effect := fmt.Sprintf("the client's other scopes still admit it to the %s routes", resource)
+					if !engine.ProviderScopesReachResourceRoutes(c.Scopes, resource) {
+						effect = fmt.Sprintf("so the %s routes refuse the client 403 insufficient_scope", resource)
+					}
+					log.Printf("gateway: WARNING: ingress client %q: %v: it permits nothing, %s; from shn-gateway %s the gateway will not start with it", id, err, effect, engine.ProviderBootRefusalRelease(resource))
+				}
 			}
 			if !engine.ProviderScopesReachARoute(c.Scopes) {
 				log.Printf("gateway: ingress client %q is registered for no scope a provider ingress route takes (%s, or a route's own scope): each route will refuse it 403 insufficient_scope", id, engine.ProviderUmbrellaScope)
@@ -2716,6 +2736,9 @@ func build(ctx context.Context, getenv func(string) string, stdout io.Writer, cl
 		// backendOpts are what every call to the payer's own system takes,
 		// the Subscription endpoint's among them.
 		var backendOpts []engine.NativeOption
+		for _, line := range backendHeaderDroppedLines(cfg) {
+			fmt.Fprintln(stdout, line)
+		}
 		if len(cfg.PayerDavinciBackendHeaders) > 0 {
 			backendOpts = append(backendOpts, engine.WithBackendHeaders(cfg.PayerDavinciBackendHeaders))
 			fmt.Fprintf(stdout, "gateway: partner requests carry %d fixed header(s) (PAYER_DAVINCI_BACKEND_HEADERS)\n", len(cfg.PayerDavinciBackendHeaders))
@@ -3760,6 +3783,13 @@ func capabilityDeclaration(cfg config) shnsdk.CapabilityDeclaration {
 
 // declaredRequestFrames is the request frames a gateway of role declares as
 // its own, each with every frame this build decodes:
+//   - a payer's or a provider's gateway declares v1hdr, since it takes both
+//     of the token's roles: as a recipient it reads a request frame's Prefer,
+//     Accept and format on any leg and sends its system the Prefer, and
+//     as a requester it reads an answer frame's edit signal and discloses
+//     each edit in X-SHN-Edited. A provider's does whatever else it
+//     configures, so the answers to its requests disclose their edits
+//     wherever it joins;
 //   - a payer's gateway declares v1opsub, since it tags the adaptive
 //     addresses it issues, reads a round's operationSubpath and restores the
 //     address (E-13);
@@ -3768,17 +3798,21 @@ func capabilityDeclaration(cfg config) shnsdk.CapabilityDeclaration {
 //     it frames the tail of its system's Location on every 2xx answer to the
 //     Task whose Location lies under that endpoint, and records why when it
 //     frames none (E-16);
-//   - any other gateway declares none of its own (nil, sent as nothing), so
-//     its registration's set stands.
+//   - a payer's and a provider's gateway declare their whole set, replacing
+//     the one their registration carried; any other role's gateway declares
+//     none of its own (nil, sent as nothing), so its registration's set
+//     stands.
 //
 // A gateway rolled back to a release that declares none gives back, at its
 // first start, the set its registration carried.
 func declaredRequestFrames(role string, takesCDexTask bool) []string {
 	switch {
 	case role == "payer":
-		return append(shnsdk.SupportedRequestFrames(), shnsdk.RequestFrameV1OpSub)
+		return append(shnsdk.SupportedRequestFrames(), shnsdk.RequestFrameV1OpSub, shnsdk.RequestFrameV1Hdr)
 	case role == "provider" && takesCDexTask:
-		return append(shnsdk.SupportedRequestFrames(), shnsdk.RequestFrameCDexLoc)
+		return append(shnsdk.SupportedRequestFrames(), shnsdk.RequestFrameCDexLoc, shnsdk.RequestFrameV1Hdr)
+	case role == "provider":
+		return append(shnsdk.SupportedRequestFrames(), shnsdk.RequestFrameV1Hdr)
 	}
 	return nil
 }
@@ -4345,13 +4379,35 @@ func certificationValidators(getenv func(string) string, cfg config, canonical s
 var certificationClient = engine.NewCertificationOperationValidator
 
 // backendHeaderReserved are the header names PAYER_DAVINCI_BACKEND_HEADERS may
-// not set: the ones this gateway itself owns on a partner request (the leg's id
-// in X-Correlation-Id among them), the request-target fields, and the
-// hop-by-hop set of RFC 9110 §7.6.1.
+// not set, refusing the boot: the credential, the media types and the leg's
+// id in X-Correlation-Id, which this gateway sets itself, the request-target
+// fields, and the hop-by-hop set of RFC 9110 §7.6.1.
 var backendHeaderReserved = map[string]bool{
 	"Authorization": true, "Content-Type": true, "Accept": true, "Host": true, "Content-Length": true, "X-Correlation-Id": true,
 	"Connection": true, "Keep-Alive": true, "Proxy-Authenticate": true, "Proxy-Authorization": true,
 	"Proxy-Connection": true, "Te": true, "Trailer": true, "Transfer-Encoding": true, "Upgrade": true,
+}
+
+// backendHeaderDropped reports whether PAYER_DAVINCI_BACKEND_HEADERS naming
+// canon is dropped with a boot warning rather than refused: a header this
+// gateway sets itself on a request to the partner's system
+// (engine.BackendRequestHeaders) that backendHeaderReserved does not refuse,
+// such as the sender it states in X-SHN-Requester or the edits it discloses in
+// X-SHN-Edited. A configured value for one is never sent, so it can never pose
+// as the gateway's statement; a later major release refuses it.
+func backendHeaderDropped(canon string) bool {
+	return !backendHeaderReserved[canon] && slices.Contains(engine.BackendRequestHeaders(), canon)
+}
+
+// backendHeaderDroppedLines are the boot warnings for the names
+// PAYER_DAVINCI_BACKEND_HEADERS set that are dropped (backendHeaderDropped),
+// one a name.
+func backendHeaderDroppedLines(cfg config) []string {
+	lines := make([]string, 0, len(cfg.PayerDavinciBackendHeadersDropped))
+	for _, name := range cfg.PayerDavinciBackendHeadersDropped {
+		lines = append(lines, fmt.Sprintf("gateway: WARNING PAYER_DAVINCI_BACKEND_HEADERS names %s, a header this gateway sets itself: it is dropped and never sent; a later major release refuses it", name))
+	}
+	return lines
 }
 
 // validHeaderFieldName reports whether name is an RFC 9110 token.
@@ -4388,9 +4444,11 @@ func validHeaderFieldValue(value string) bool {
 // `Name: value` pairs, each a well-formed HTTP field that this gateway does
 // not own itself. Names are canonicalized; a name repeated, a name or value
 // that is not a valid field, or a reserved name refuses the boot — a
-// malformed or overriding header would be sent on every partner request.
-func parseBackendHeaders(raw string) (http.Header, error) {
-	h := http.Header{}
+// malformed or overriding header would be sent on every partner request. A
+// header this gateway sets itself that is not refused (backendHeaderDropped)
+// is left out of h and named in dropped, for the boot to warn of.
+func parseBackendHeaders(raw string) (h http.Header, dropped []string, err error) {
+	h = http.Header{}
 	for _, field := range strings.Split(raw, ",") {
 		field = strings.TrimSpace(field)
 		if field == "" {
@@ -4398,34 +4456,41 @@ func parseBackendHeaders(raw string) (http.Header, error) {
 		}
 		name, value, ok := strings.Cut(field, ":")
 		if !ok {
-			return nil, fmt.Errorf("%q is not a `name: value` pair", field)
+			return nil, nil, fmt.Errorf("%q is not a `name: value` pair", field)
 		}
 		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
 		if name == "" {
-			return nil, fmt.Errorf("%q: empty header name", field)
+			return nil, nil, fmt.Errorf("%q: empty header name", field)
 		}
 		if value == "" {
-			return nil, fmt.Errorf("%q: empty header value", field)
+			return nil, nil, fmt.Errorf("%q: empty header value", field)
 		}
 		if !validHeaderFieldName(name) {
-			return nil, fmt.Errorf("%q: not a valid HTTP field name", name)
+			return nil, nil, fmt.Errorf("%q: not a valid HTTP field name", name)
 		}
 		if !validHeaderFieldValue(value) {
-			return nil, fmt.Errorf("%s: not a valid HTTP field value", name)
+			return nil, nil, fmt.Errorf("%s: not a valid HTTP field value", name)
 		}
 		canon := http.CanonicalHeaderKey(name)
 		if backendHeaderReserved[canon] {
-			return nil, fmt.Errorf("%s is reserved (set by the gateway, or hop-by-hop), not a partner routing header", canon)
+			return nil, nil, fmt.Errorf("%s is reserved (set by the gateway, or hop-by-hop), not a partner routing header", canon)
 		}
-		if _, dup := h[canon]; dup {
-			return nil, fmt.Errorf("%s is repeated", canon)
+		if _, dup := h[canon]; dup || slices.Contains(dropped, canon) {
+			return nil, nil, fmt.Errorf("%s is repeated", canon)
+		}
+		if backendHeaderDropped(canon) {
+			dropped = append(dropped, canon)
+			continue
 		}
 		h[canon] = []string{value}
 	}
-	if len(h) == 0 {
-		return nil, fmt.Errorf("is set but names no header (got %q)", raw)
+	if len(h) == 0 && len(dropped) == 0 {
+		return nil, nil, fmt.Errorf("is set but names no header (got %q)", raw)
 	}
-	return h, nil
+	if len(h) == 0 {
+		h = nil
+	}
+	return h, dropped, nil
 }
 
 // unconfiguredCertification answers a line with no lane at all: the verdict

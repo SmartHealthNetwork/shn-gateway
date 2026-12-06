@@ -4,6 +4,7 @@ package engine
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +40,8 @@ var stubCDSServices = []CDSService{
 type stubPartner struct {
 	srv      *httptest.Server
 	lastPath string
+	// lastRawQuery is the last call's query, as sent.
+	lastRawQuery string
 	// lastHeader / listingHeader record the request headers of the last
 	// operation post and of the last CDS listing read.
 	lastHeader    http.Header
@@ -47,6 +51,8 @@ type stubPartner struct {
 	// errBody, when set, is the body of a non-2xx answer (none otherwise).
 	errBody    []byte
 	respByPath map[string][]byte
+	// answerHeader, when set, are headers of every 2xx operation answer.
+	answerHeader http.Header
 	// calls counts every request the stub answered, listings included.
 	calls atomic.Int32
 	// delay holds each operation's answer back this long: a slow system.
@@ -54,6 +60,9 @@ type stubPartner struct {
 	// listingStatus, when set, is the CDS service listing's status: a listing
 	// the payer's system fails to give.
 	listingStatus int
+	// gzipAnswer gzip-codes each 2xx answer (Content-Encoding: gzip), and
+	// statedLength states each one's length (Content-Length).
+	gzipAnswer, statedLength bool
 }
 
 func newStubPartner(t *testing.T) *stubPartner {
@@ -73,6 +82,7 @@ func newStubPartner(t *testing.T) *stubPartner {
 			return
 		}
 		s.lastPath = r.URL.Path
+		s.lastRawQuery = r.URL.RawQuery
 		s.lastHeader = r.Header.Clone()
 		s.lastBody, _ = io.ReadAll(r.Body)
 		if s.delay > 0 {
@@ -91,7 +101,22 @@ func newStubPartner(t *testing.T) *stubPartner {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(s.respByPath[r.URL.Path])
+		for k, v := range s.answerHeader {
+			w.Header()[k] = slices.Clone(v)
+		}
+		answer := s.respByPath[r.URL.Path]
+		if s.gzipAnswer {
+			var coded bytes.Buffer
+			zw := gzip.NewWriter(&coded)
+			_, _ = zw.Write(answer)
+			_ = zw.Close()
+			answer = coded.Bytes()
+			w.Header().Set("Content-Encoding", "gzip")
+		}
+		if s.statedLength {
+			w.Header().Set("Content-Length", strconv.Itoa(len(answer)))
+		}
+		_, _ = w.Write(answer)
 	}))
 	t.Cleanup(s.srv.Close)
 	return s

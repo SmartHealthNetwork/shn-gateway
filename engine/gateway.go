@@ -1309,6 +1309,8 @@ func (g *Gateway) routes() *http.ServeMux {
 			}
 			if rt.exchangeRoute != "" {
 				h = g.recordExchange(rt.exchangeRoute, DirectionIngress, tracksLegsCarried(h))
+			} else {
+				h = g.markRefusals(rt.pattern, h)
 			}
 			limit := rt.bodyLimit
 			if limit == 0 {
@@ -2136,6 +2138,13 @@ func (e *hubRefusalError) legNotTaken() bool {
 	return e.fromHub && e.status == http.StatusUnprocessableEntity && e.delivered == ""
 }
 
+// afterDelivery says the Hub marked its answer delivered: the recipient had
+// answered, so a refusal it states was of the recipient's answer, not of the
+// leg before it was forwarded.
+func (e *hubRefusalError) afterDelivery() bool {
+	return e.delivered == "yes"
+}
+
 // answerLostError is a Hub answer to a sent leg that this gateway could not
 // accept: one it could not read or decode as an envelope, a response leg that
 // failed verification or decryption, a frame it could not decode, or a frame
@@ -2162,6 +2171,9 @@ type answerLostError struct {
 	cause, rule string
 	tooLarge    bool
 	verified    bool
+	// atCapacity: this gateway had no room to hold an answer over 8 MiB now
+	// (answerlimit.go): refused on answerSizeRule, delivered, with a wait.
+	atCapacity bool
 }
 
 func (e *answerLostError) Error() string { return e.cause }
@@ -2397,14 +2409,18 @@ func (g *Gateway) hubAssertion() (string, error) {
 }
 
 // postEnvelope POSTs an encoded envelope and the holder assertion header to url,
-// decoding the response body as an Envelope.
-func (g *Gateway) postEnvelope(ctx context.Context, client *http.Client, url string, body []byte, assertionHeader string) (shnsdk.Envelope, error) {
+// decoding the response body as an Envelope. answerLimit is the largest answer
+// envelope this gateway reads on the leg (shnsdk.MaxResponseBytesFor), stated
+// to the Hub on the request (shnsdk.AnswerMaxBytesHeader). An answer over 8 MiB
+// holds the body budget (answerlimit.go) until the caller calls hold's release.
+func (g *Gateway) postEnvelope(ctx context.Context, client *http.Client, url string, body []byte, assertionHeader string, answerLimit int, hold *answerHold) (shnsdk.Envelope, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return shnsdk.Envelope{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Holder-Assertion", assertionHeader)
+	req.Header.Set(shnsdk.AnswerMaxBytesHeader, strconv.Itoa(answerLimit))
 
 	// Whether the request was written decides what a transport failure means:
 	// before, nothing reached the Hub; after, it may have forwarded the request.
@@ -2434,12 +2450,27 @@ func (g *Gateway) postEnvelope(ctx context.Context, client *http.Client, url str
 	}
 	defer resp.Body.Close()
 
-	respBody, err := readCapped(resp.Body, shnsdk.MaxResponseBytes)
+	// A 2xx answer is read to the limit stated, holding the budget past
+	// 8 MiB; a refusal is read to 8 MiB, as every Hub refusal is small.
+	var respBody []byte
+	counted := &countingReader{r: resp.Body}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		respBody, err = readLargeAnswer(counted, resp.ContentLength, int64(answerLimit), hold.take, errAnswerAtCapacity)
+	} else {
+		respBody, err = readCapped(resp.Body, shnsdk.MaxResponseBytes)
+	}
 	waited()
+	if errors.Is(err, errAnswerAtCapacity) {
+		// The recipient answered and the Hub verified it; this gateway has
+		// no room to hold it now. Delivered, so never a resend that is safe.
+		logAnswerRefused(hold.legName(), refusalAnswerAtCapacity, answerLimit, shnsdk.MaxResponseBodyBytesFor(hold.legName()), strconv.Itoa(answerLimit), counted.n, hold.correlationID())
+		return shnsdk.Envelope{}, &answerLostError{cause: refusalAnswerAtCapacity, rule: answerSizeRule, atCapacity: true}
+	}
 	if isBodyTooLarge(err) && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		// The recipient answered and the Hub verified it; the answer is over
 		// what the network carries, so it is refused for size.
-		return shnsdk.Envelope{}, &answerLostError{cause: errResponseTooLarge, rule: RefusalRouting, tooLarge: true}
+		logAnswerRefused(hold.legName(), "the Hub's answer over its answer limit", answerLimit, shnsdk.MaxResponseBodyBytesFor(hold.legName()), strconv.Itoa(answerLimit), counted.n, hold.correlationID())
+		return shnsdk.Envelope{}, &answerLostError{cause: errResponseTooLarge, rule: answerSizeRule, tooLarge: true}
 	}
 	if err != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		// A Hub 200 comes only after the recipient answered and the Hub verified it.
@@ -2523,7 +2554,20 @@ func withNotActed(e *hubRefusalError, h http.Header) *hubRefusalError {
 // is told when to send it again: its budget for large envelopes had no room
 // for this one, or the instance has not yet read the network's membership.
 func withHubWait(e *hubRefusalError, h http.Header) *hubRefusalError {
-	if !e.fromHub || e.status != http.StatusServiceUnavailable || e.delivered != "" {
+	if !e.fromHub {
+		return e
+	}
+	// An answer refused for the room to hold it, after the recipient
+	// answered: the Hub's own refusal, or the recipient's gateway's
+	// attested one, which the Hub relays with that gateway's wait. Delivered,
+	// so the wait is told beside the delivered answer, never as a resend
+	// that is safe. A delivered refusal that states no wait has none.
+	if e.status == http.StatusBadGateway && e.delivered == "yes" && h.Get("Retry-After") != "" &&
+		(e.reason == hubReasonEnvelopeBudget || (e.reason == hubReasonRecipientRefusedAnswer && e.rule == answerSizeRule)) {
+		e.retryAfter = hubRetryAfter(h, bodyBudgetRetryAfter)
+		return e
+	}
+	if e.status != http.StatusServiceUnavailable || e.delivered != "" {
 		return e
 	}
 	switch e.reason {
@@ -2765,6 +2809,44 @@ func (g *Gateway) roundTripInner(ctx context.Context, r *http.Request, recipient
 	// A read's path rides only on the leg that defines it, and always in a
 	// frame of its own: the read has no body, so the frame carries the path
 	// and, when the leg was routed at a line, that line, and nothing else.
+	// The Prefer the participant's own system stated rides in the request's
+	// frame, as sent, only to a recipient that declares it reads it; one that
+	// does not gets none, and it is recorded as not carried, never refused.
+	// Its Accept and _format, and a Prefer stating return or respond-async,
+	// ride on no leg and are recorded (requestpreferences.go). A request
+	// the gateway built, a module ingress client's among them, states none.
+	var prefs requestPreferences
+	if content.Carried && !content.OnBehalf && r != nil {
+		var notCarried []string
+		prefs, notCarried = participantRequestPreferences(r, txType)
+		for _, value := range notCarried {
+			exchangeOf(ctx).requestHeaderNotCarried(value)
+		}
+	}
+	readsPrefs := shnsdk.SupportsRequestFrameV1Hdr(recipientHolder.RequestFrames)
+	prefsFramed := false
+	// The edits the answering side's gateway states are this leg's answer's:
+	// a leg that states none clears an earlier leg's (stated below, once the
+	// answer is read).
+	exchangeOf(ctx).statedEditsRead(nil, nil)
+	encodeRequest := func(headers map[string]string) ([]byte, error) {
+		if !readsPrefs || len(prefs.names()) == 0 {
+			return shnsdk.EncodeHTTPFrameHeaders(http.StatusOK, headers, payload)
+		}
+		withPrefs := maps.Clone(headers)
+		maps.Copy(withPrefs, prefs.headers())
+		framed, ferr := shnsdk.EncodeHTTPFrameHeaders(http.StatusOK, withPrefs, payload)
+		if errors.Is(ferr, shnsdk.ErrFrameHeaderTooLarge) {
+			// No room for the preferences: the request goes without them.
+			for _, name := range prefs.names() {
+				exchangeOf(ctx).requestHeaderNotCarried(name + ":" + RequestHeaderOverFrameLimit)
+			}
+			prefs = requestPreferences{}
+			return shnsdk.EncodeHTTPFrameHeaders(http.StatusOK, headers, payload)
+		}
+		prefsFramed = ferr == nil
+		return framed, ferr
+	}
 	if content.SubscribeFrame != nil {
 		// A topic Subscription's interaction rides only on its subscribe
 		// leg, and a notification's sealed channel and stated base only on
@@ -2772,7 +2854,7 @@ func (g *Gateway) roundTripInner(ctx context.Context, r *http.Request, recipient
 		if spec, _ := legSpecFor(txType); !spec.Subscribe && !spec.Signal {
 			return nil, errSubscribeUndefined
 		}
-		framed, ferr := shnsdk.EncodeHTTPFrameHeaders(http.StatusOK, content.SubscribeFrame, payload)
+		framed, ferr := encodeRequest(content.SubscribeFrame)
 		if ferr != nil {
 			return nil, fmt.Errorf("request frame encode failed")
 		}
@@ -2785,7 +2867,7 @@ func (g *Gateway) roundTripInner(ctx context.Context, r *http.Request, recipient
 		if content.ProfileID != "" {
 			headers[shnsdk.FrameHeaderContractVersion] = content.ProfileID
 		}
-		framed, ferr := shnsdk.EncodeHTTPFrameHeaders(http.StatusOK, headers, payload)
+		framed, ferr := encodeRequest(headers)
 		if ferr != nil {
 			return nil, fmt.Errorf("request frame encode failed")
 		}
@@ -2810,11 +2892,30 @@ func (g *Gateway) roundTripInner(ctx context.Context, r *http.Request, recipient
 		if content.Subpath != "" {
 			headers[shnsdk.FrameHeaderOperationSubpath] = content.Subpath
 		}
-		framed, ferr := shnsdk.EncodeHTTPFrameHeaders(http.StatusOK, headers, payload)
+		framed, ferr := encodeRequest(headers)
 		if ferr != nil {
 			return nil, fmt.Errorf("request frame encode failed")
 		}
 		payload = framed
+	} else if readsPrefs && shnsdk.SupportsRequestFrameV1(recipientHolder.RequestFrames) && len(prefs.names()) > 0 {
+		// A leg nothing else frames (no line, no operation: a coverage
+		// eligibility request, a CDex attachment submission or request) is
+		// framed for its preferences alone. A frame with no version claim
+		// reads as the bare request it carries (readRequestFrame), and one
+		// with no Content-Type leaves the forward's media type as it was.
+		// With no room for them, the request goes bare, as before.
+		framed, ferr := encodeRequest(map[string]string{})
+		if ferr != nil {
+			return nil, fmt.Errorf("request frame encode failed")
+		}
+		if prefsFramed {
+			payload = framed
+		}
+	}
+	if !prefsFramed {
+		for _, name := range prefs.names() {
+			exchangeOf(ctx).requestHeaderNotCarried(name + ":" + RequestHeaderRecipientDoesNotRead)
+		}
 	}
 
 	// AI-2 (seal-then-authorize): seal the payload FIRST so the ciphertext exists,
@@ -2935,7 +3036,13 @@ func (g *Gateway) roundTripInner(ctx context.Context, r *http.Request, recipient
 		untimed.Timeout = 0
 		hubClient = &untimed
 	}
-	respEnv, err := g.postEnvelope(legCtx, hubClient, g.cfg.HubURL+"/route", body, assertionHeader)
+	// The largest answer this gateway reads on the leg is stated to the Hub
+	// (answerlimit.go); one over 8 MiB holds the body budget until the leg
+	// returns.
+	answerLimit := shnsdk.MaxResponseBytesFor(txType)
+	hold := &answerHold{budget: g.bodies, limit: int64(answerLimit), leg: txType, correlation: correlationID}
+	defer hold.free()
+	respEnv, err := g.postEnvelope(legCtx, hubClient, g.cfg.HubURL+"/route", body, assertionHeader, answerLimit, hold)
 	// left says the request's bytes have left this gateway on some attempt
 	// (below): a refused attempt sent them, whatever a retry then met.
 	left := hubBytesLeft(err)
@@ -2963,7 +3070,7 @@ func (g *Gateway) roundTripInner(ctx context.Context, r *http.Request, recipient
 			}
 			g.captureHubAnswer(ctx, refused.answer, fmt.Sprintf("Hub response: refused before acting; sent again on a new connection (retry %d of %d)", n, notYetLoadedRetries))
 			retryingNotYetLoaded(RetryServiceHub, n, correlationID)
-			respEnv, err = g.postEnvelope(legCtx, fresh, g.cfg.HubURL+"/route", body, retryHeader)
+			respEnv, err = g.postEnvelope(legCtx, fresh, g.cfg.HubURL+"/route", body, retryHeader, answerLimit, hold)
 			left = left || hubBytesLeft(err)
 			g.networkRetried(RetryServiceHub, hubRetryResult(err))
 			return true
@@ -3062,6 +3169,15 @@ func (g *Gateway) roundTripInner(ctx context.Context, r *http.Request, recipient
 	if err != nil {
 		return nil, &answerLostError{cause: "response decryption failed", verified: true}
 	}
+	// The Hub holds the answer's envelope to its limit, not its body: the
+	// opened answer, a framed refusal's body included, is held to the leg's
+	// body limit here, before anything reads or writes it. Over it, it is
+	// refused for its size as delivered: the recipient answered.
+	bodyLimit := shnsdk.MaxResponseBodyBytesFor(txType)
+	if answerBodyOver(respPayload, bodyLimit) {
+		logAnswerRefused(txType, "its body over the leg's body limit", answerLimit, bodyLimit, strconv.Itoa(answerLimit), int64(len(respPayload)), correlationID)
+		return nil, &answerLostError{cause: errResponseTooLarge, rule: answerSizeRule, tooLarge: true, verified: true}
+	}
 	// A frame-negotiated recipient (registry messageFrames) seals
 	// EVERY application answer — any status — as a v1 message frame; surface non-2xx
 	// as the typed *RelayError sentinel so every OriginateLeg caller's `if err != nil`
@@ -3088,6 +3204,21 @@ func (g *Gateway) roundTripInner(ctx context.Context, r *http.Request, recipient
 		// one says two things and is not read.
 		if hdr.Status == http.StatusNoContent && len(body) > 0 {
 			return nil, &answerLostError{cause: "response frame states 204 No Content and carries a body", verified: true}
+		}
+		// The edits the answering side's gateway states it made on the
+		// answer, read by their structure alone (readStatedEdited): a value
+		// that is not a list of tokens, or is over its bound, is malformed
+		// framing, refused on integrity at every level; a list of tokens it
+		// cannot parse is disclosed as stated. Whether each id is a
+		// registered edit is this gateway's own registry's to say; one it
+		// does not hold is disclosed as stated.
+		var statedEdits, notParsedEdits []string
+		if v, ok := hdr.Headers[shnsdk.FrameHeaderEdited]; ok {
+			ids, notParsed, cause := readStatedEdited(v)
+			if cause != "" {
+				return nil, &answerLostError{cause: cause, verified: true}
+			}
+			statedEdits, notParsedEdits = ids, notParsed
 		}
 		// Version-stamp verification: a 2xx framed answer
 		// declaring a DIFFERENT contract line than this leg routed is rejected
@@ -3118,6 +3249,9 @@ func (g *Gateway) roundTripInner(ctx context.Context, r *http.Request, recipient
 		// relays it on.
 		noteAnswerMediaType(ctx, hdr.Headers["Content-Type"])
 		noteStatedAnswer(ctx, hdr)
+		// Held only once the answer is read, never for one refused above,
+		// and recorded only when disclosed with the answer (writeAnswer).
+		exchangeOf(ctx).statedEditsRead(statedEdits, notParsedEdits)
 		return body, nil
 	}
 	if shnsdk.SupportsMessageFrameV1(recipientHolder.MessageFrames) {
@@ -4653,9 +4787,10 @@ func requestFrameSubscribe(ctx context.Context) subscribeFrame {
 // request frame (shnsdk.FrameHeaderSubscriptionRequest,
 // FrameHeaderSubscriptionEndpoint, FrameHeaderSubscriptionChannel,
 // FrameHeaderIfMatch, FrameHeaderPrefer and FrameHeaderStatedBase), as they
-// came. The interaction, If-Match and Prefer are defined only for a subscribe
-// leg
-// (legSpec.Subscribe), the sealed endpoint and headers for a subscribe or a
+// came. The interaction and If-Match are defined only for a subscribe leg
+// (legSpec.Subscribe), as Prefer is as the subscriber's return preference (on
+// another leg a Prefer is the requester's preference, read by
+// inboundFramePreferences), the sealed endpoint and headers for a subscribe or a
 // signal leg (legSpec.Signal), and the stated base, on a request, for a
 // signal leg alone: a frame that names one on any other leg is refused (400),
 // as a readPath on a leg that defines none is (inboundFrameReadPath). Whether
@@ -4674,10 +4809,15 @@ func inboundFrameSubscription(legType string, payload []byte) (subscribeFrame, i
 	f.endpoint, f.hasEndpoint = hdr.Headers[shnsdk.FrameHeaderSubscriptionEndpoint]
 	f.channel, f.hasChannel = hdr.Headers[shnsdk.FrameHeaderSubscriptionChannel]
 	f.ifMatch, f.hasIfMatch = hdr.Headers[shnsdk.FrameHeaderIfMatch]
-	f.prefer, f.hasPrefer = hdr.Headers[shnsdk.FrameHeaderPrefer]
 	f.statedBase, f.hasStatedBase = hdr.Headers[shnsdk.FrameHeaderStatedBase]
 	spec, _ := legSpecFor(legType)
-	subscribeOnly := f.hasRequest || f.hasIfMatch || f.hasPrefer
+	// On a subscribe leg Prefer is the subscriber's return preference, under
+	// that leg's rule; on any other it is the requester's preference, read
+	// with its Accept and format (inboundFramePreferences).
+	if spec.Subscribe {
+		f.prefer, f.hasPrefer = hdr.Headers[shnsdk.FrameHeaderPrefer]
+	}
+	subscribeOnly := f.hasRequest || f.hasIfMatch
 	either := f.hasEndpoint || f.hasChannel
 	switch {
 	case subscribeOnly && !spec.Subscribe, either && !spec.Subscribe && !spec.Signal, f.hasStatedBase && !spec.Signal:
@@ -4923,6 +5063,7 @@ func (g *Gateway) buildResponseLeg(r *http.Request, respFrame, respOp, txType, i
 		}
 	}
 	if msg == errAnswerOverSealedLimit || msg == errAnswerOverSealedLimitMinted {
+		logAnswerRefused(txType, "sealed over its answer limit", answerEnvelopeLimit(r.Context()), answerBodyLimit(r.Context(), txType), answerStated(r.Context()), int64(p.Len()), inboundCorrID)
 		exchangeOf(r.Context()).refused(answerRefusalRules[errResponseTooLarge])
 		return nil, http.StatusBadGateway, errResponseTooLarge
 	}
@@ -5014,7 +5155,10 @@ func (g *Gateway) sealResponseLeg(r *http.Request, respFrame, respOp, txType, in
 	// token is minted, as delivered (writeResponseLegFailure).
 	// One that frames its own headers keeps room for its token and involved
 	// list, so that leaving the headers out is decided before its token is.
-	limit := shnsdk.MaxResponseBytes
+	// The limit is the one the leg's requester reads (answerEnvelopeLimit):
+	// 8 MiB unless it states more on a leg whose answers may be larger.
+	answerLimit := answerEnvelopeLimit(r.Context())
+	limit := answerLimit
 	if len(framed) > 0 {
 		limit -= answerHeaderMintMargin
 	}
@@ -5064,7 +5208,7 @@ func (g *Gateway) sealResponseLeg(r *http.Request, respFrame, respOp, txType, in
 	}
 	// The summary never takes an answer over the limit the Hub reads: one it
 	// would is sent without it.
-	if out, err = g.withoutOverLimitSummary(r.Context(), &respEnv, out, shnsdk.MaxResponseBytes); err != nil {
+	if out, err = g.withoutOverLimitSummary(r.Context(), &respEnv, out, answerLimit); err != nil {
 		return nil, framed, http.StatusInternalServerError, "encode failed"
 	}
 	// An answer whose sealed envelope is over the limit the Hub reads is
@@ -5073,7 +5217,7 @@ func (g *Gateway) sealResponseLeg(r *http.Request, respFrame, respOp, txType, in
 	// its token and involved list take over is refused here, and never sealed
 	// again; one already over as sealed was refused before its token was
 	// minted (above).
-	if len(out) > shnsdk.MaxResponseBytes {
+	if len(out) > answerLimit {
 		return nil, framed, http.StatusBadGateway, errAnswerOverSealedLimitMinted
 	}
 	exchangeOf(r.Context()).responseHash(sha256hex(respEnv.Ciphertext))
@@ -5103,6 +5247,13 @@ func (g *Gateway) frameNegotiated(requester string) bool {
 	return ok && shnsdk.SupportsMessageFrameV1(h.MessageFrames)
 }
 
+// requesterReadsEdited reports whether requester's registry entry declares
+// shnsdk.RequestFrameV1Hdr: its gateway reads an answer frame's edit signal.
+func (g *Gateway) requesterReadsEdited(requester string) bool {
+	h, ok := g.cfg.Reg.Lookup(requester)
+	return ok && shnsdk.SupportsRequestFrameV1Hdr(h.RequestFrames)
+}
+
 // frameAnswer wraps an application answer in the v1 HTTP frame when requester
 // negotiates it, for its status and headers; legacy requesters get the payload
 // bare (pre-v0.27.0 contract). contractToken, when non-empty, is stamped as the
@@ -5122,10 +5273,24 @@ func (g *Gateway) frameAnswer(requester string, answer statedAnswer, contentType
 	address, addressNotCarried := writableAnswerHeaders(answer.address)
 	maps.Copy(headers, address)
 	notCarried = append(notCarried, addressNotCarried...)
-	framed, tooLarge, err := encodeAnswerFrame(answer.status, map[string]string{
+	base := map[string]string{
 		"Content-Type":                    contentType,
 		shnsdk.FrameHeaderContractVersion: contractToken, // "" is omitted by the encoder
-	}, headers, payload)
+	}
+	// The edits this gateway made on the answer, by id, to a requester that
+	// declares it reads them (shnsdk.RequestFrameV1Hdr): for its gateway to
+	// disclose to its system. One that does not gets none, as before. It is
+	// framed with the base headers, never left out for room (at most
+	// shnsdk.MaxFrameEdits short ids): an edit's disclosure is never what
+	// makes room for an answer.
+	if g.requesterReadsEdited(requester) {
+		v, ok, left := editedFrameValue(answer.edits)
+		if ok {
+			base[shnsdk.FrameHeaderEdited] = v
+		}
+		notCarried = append(notCarried, left...)
+	}
+	framed, tooLarge, err := encodeAnswerFrame(answer.status, base, headers, payload)
 	notCarried = append(notCarried, tooLarge...)
 	if errors.Is(err, shnsdk.ErrFrameHeaderTooLarge) {
 		return nil, false, nil, notCarried, err
@@ -5145,12 +5310,15 @@ func (g *Gateway) frameAnswer(requester string, answer statedAnswer, contentType
 // status, and any of its headers that could not be carried.
 // A requester that negotiated no frame gets the answer bare, which it reads
 // as the 200 the leg is answered to the Hub with, and the record keeps that.
-func (g *Gateway) successFrame(ctx context.Context, requester string, answer statedAnswer, contentType, contractToken string) legFrame {
+func (g *Gateway) successFrame(ctx context.Context, requester string, answer statedAnswer, contentType, contractToken string, edits []relay.EditID) legFrame {
 	return func(payload []byte, carryHeaders bool) ([]byte, []string, error) {
 		answer := answer
+		answer.edits = edits
 		if !carryHeaders {
 			// Without its headers, an answer leaves the address headers out
-			// too: no header ever costs an answer its delivery.
+			// too: no header ever costs an answer its delivery. Its edit
+			// signal stays (frameAnswer): every edit the network made on the
+			// answer is disclosed to the requester's system.
 			answer.headers, answer.address = nil, nil
 		}
 		out, framed, carried, notCarried, err := g.frameAnswer(requester, answer, contentType, contractToken, payload)
@@ -5208,7 +5376,7 @@ func (g *Gateway) respondLeg(w http.ResponseWriter, r *http.Request, respFrame, 
 		stamp = "" // stamp honesty: never stamp bytes this build did not produce (the encoder omits "")
 	}
 	out, status, msg := g.buildResponseLeg(r, respFrame, respOp, txType, inboundCorrID, p, answerKey(txType, relay.OutcomeAnswered),
-		g.successFrame(r.Context(), requester, answer, ct, stamp), subjectPCI, requester, consentRef)
+		g.successFrame(r.Context(), requester, answer, ct, stamp, p.Edits()), subjectPCI, requester, consentRef)
 	if status != 0 {
 		writeResponseLegFailure(w, status, msg)
 		return

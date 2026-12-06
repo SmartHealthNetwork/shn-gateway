@@ -33,12 +33,14 @@ func (g *Gateway) scenarioMember(w http.ResponseWriter, r *http.Request, scenari
 	case "canary":
 		twin, ok := personas.CanaryTwins[member]
 		if !ok {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), "no canary twin for member "+member)})
+			exchangeOf(r.Context()).refusedFor(RefusalRouting, reasonScenarioNoCanaryTwin)
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), string(reasonScenarioNoCanaryTwin)+" "+member)})
 			return "", false
 		}
 		member = twin
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), "unknown personaSet "+ps)})
+		exchangeOf(r.Context()).refusedFor(RefusalIntegrity, reasonScenarioUnknownPersonaSet)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), string(reasonScenarioUnknownPersonaSet)+" "+ps)})
 		return "", false
 	}
 	return member, true

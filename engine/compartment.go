@@ -15,6 +15,13 @@ import (
 type CompartmentError struct {
 	ResourceType string
 	Reason       string
+	// otherPatient marks a refusal of a reference to a patient other than the
+	// bound one: a Patient that is not the bound patient, or a reference
+	// resolved to its target whose signals disagree and whose text or target
+	// names another patient (contradiction, namesAnotherPatient). A reference refused
+	// before it resolves, for a declared type its text contradicts, is not
+	// marked. Callers decide by it, never by Reason's text.
+	otherPatient bool
 }
 
 func (e *CompartmentError) Error() string {
@@ -60,7 +67,11 @@ func (e *CompartmentError) Error() string {
 //     the container itself); a contained Patient must carry the member
 //     identifier, since its id is local;
 //   - a Bundle entry's fullUrl (such as `urn:uuid:`) — to that entry, whose
-//     Patient is fenced like any other;
+//     Patient is fenced like any other. Where the reference's own text names
+//     a type and id (`Type/<id>`, relative or absolute, on any server), they
+//     must be the entry's resourceType and id, and a declared type its
+//     resourceType too; a reference that names one resource and resolves to
+//     another is refused (contradiction), never read as its entry alone;
 //   - an identifier with no reference — typed Patient, or in the member
 //     identifier system, it must be the bound member identifier.
 //
@@ -87,6 +98,15 @@ type patientFence struct {
 // another patient: a Patient id other than the bound one's, or the member
 // identifier with another member's value.
 const fenceAnotherPatientReference = "reference to another patient"
+
+// fenceTypeContradiction and fenceIDContradiction are the refusals of a
+// reference whose structural signals disagree (contradiction): the type its
+// own text names, the type it declares and the resourceType of its target;
+// or the id its text names and its target's id.
+const (
+	fenceTypeContradiction = "reference type contradicts its target"
+	fenceIDContradiction   = "reference id contradicts its target"
+)
 
 // opaqueContentReason is the refusal of a Binary in a prefetch value.
 const opaqueContentReason = "opaque content is not carried in prefetch"
@@ -348,7 +368,7 @@ func (f patientFence) resourceOnce(res map[string]any, entries *docIndex, parent
 		for _, ref := range refs {
 			isPatient, err := f.reference(ref, sc)
 			if err != nil {
-				return &CompartmentError{ResourceType: rt, Reason: err.Reason}
+				return &CompartmentError{ResourceType: rt, Reason: err.Reason, otherPatient: err.otherPatient}
 			}
 			if isPatient {
 				patientRefs++
@@ -439,8 +459,12 @@ func (f patientFence) bundle(b map[string]any, depth int) error {
 // contained resource, or a Bundle entry by fullUrl or Type/id (relative, or
 // absolute on a fence base; a version suffix is ignored) — to a resource
 // that itself passes the fence, or name the bound patient. Any other target
-// is refused. Each resource is fenced once per value (a cycle is refused),
-// and the total number of target resolutions is bounded.
+// is refused. A target resolved by a Bundle entry's fullUrl must also agree
+// with that entry (contradiction): the type its text or declared type names
+// must be the entry's resourceType, and the id its text names the entry's id;
+// the contained and Type/id paths do not read a declared type. Each resource
+// is fenced once per value (a cycle is refused), and the total number of
+// target resolutions is bounded.
 func (f patientFence) provenance(res map[string]any, sc fenceScope, depth int) error {
 	refuse := func(reason string) error { return &CompartmentError{ResourceType: "Provenance", Reason: reason} }
 	targets, _ := res["target"].([]any)
@@ -471,6 +495,14 @@ func (f patientFence) provenance(res map[string]any, sc fenceScope, depth int) e
 			continue
 		}
 		if entry := sc.entries.byFullURL(s); entry != nil {
+			namedType, namedID, _ := f.named(s)
+			declared, _ := ref["type"].(string)
+			switch contradiction(namedType, namedID, declared, entry) {
+			case fenceTypeContradiction:
+				return refuse("target type contradicts its target")
+			case fenceIDContradiction:
+				return refuse("target id contradicts its target")
+			}
 			if err := f.resource(entry, sc.entries, nil, depth); err != nil {
 				return err
 			}
@@ -571,12 +603,12 @@ var (
 	typeName    = regexp.MustCompile(`^[A-Z][A-Za-z]+$`)
 )
 
-// foreignType reads the resource type of an absolute RESTful URL
+// foreignType reads the resource type and id of an absolute RESTful URL
 // (…/Type/id or …/Type/id/_history/v).
-func foreignType(s string) (string, bool) {
+func foreignType(s string) (typ, id string, ok bool) {
 	u, err := url.Parse(s)
 	if err != nil || !u.IsAbs() || u.Opaque != "" {
-		return "", false
+		return "", "", false
 	}
 	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if n := len(segs); n >= 4 && segs[n-2] == "_history" {
@@ -584,12 +616,111 @@ func foreignType(s string) (string, bool) {
 	}
 	n := len(segs)
 	if n < 2 || !typeName.MatchString(segs[n-2]) || segs[n-1] == "" {
-		return "", false
+		return "", "", false
 	}
-	return segs[n-2], true
+	return segs[n-2], segs[n-1], true
 }
 
-type refError struct{ Reason string }
+// r4Named is typ, id and ok when typ is an R4 resource type, the fence's own
+// (patientBindingPaths), and none otherwise: a path segment that only looks
+// like a type, such as a server's own Documents/abc, names no resource.
+func r4Named(typ, id string, ok bool) (string, string, bool) {
+	if _, known := patientBindingPaths[typ]; !ok || !known {
+		return "", "", false
+	}
+	return typ, id, true
+}
+
+// named reads the resource type and id a reference's own text names: a
+// relative Type/id (or Type/id/_history/v), the same absolute on one of the
+// fence's bases, or an absolute RESTful URL on any other server
+// (foreignType), each only by an R4 resource type (r4Named). A urn:uuid: or
+// #id reference, and any other text, names none (ok false): what it means is
+// the entry or contained resource it resolves to.
+func (f patientFence) named(s string) (typ, id string, ok bool) {
+	if strings.HasPrefix(s, "#") {
+		return "", "", false
+	}
+	if !strings.Contains(s, ":") {
+		if m := relativeRef.FindStringSubmatch(s); m != nil {
+			return r4Named(m[1], m[2], true)
+		}
+		return "", "", false
+	}
+	for _, b := range f.bases {
+		if rest, cut := strings.CutPrefix(s, b+"/"); cut {
+			if m := relativeRef.FindStringSubmatch(rest); m != nil {
+				return r4Named(m[1], m[2], true)
+			}
+		}
+	}
+	return r4Named(foreignType(s))
+}
+
+// contradiction is why a reference's structural signals disagree, or "":
+// the type its own text names (named), the type it declares, and the
+// resourceType of the target it resolves to must be one type wherever each
+// is stated (fenceTypeContradiction); and when its text names an id, the
+// target's id must be that id (fenceIDContradiction; a target with no id is
+// not that id). A reference that names Patient/x but resolves, by a Bundle
+// entry's fullUrl, to a Practitioner, to Patient/y, or that names a
+// Practitioner and resolves to a Patient, is none of them: it is refused,
+// never read as the target alone.
+func contradiction(namedType, namedID, declared string, target map[string]any) string {
+	rt, _ := target["resourceType"].(string)
+	id, _ := target["id"].(string)
+	switch {
+	case (declared != "" && declared != rt) || (namedType != "" && namedType != rt):
+		return fenceTypeContradiction
+	case namedID != "" && namedID != id:
+		return fenceIDContradiction
+	}
+	return ""
+}
+
+// contradictsAPatient reports whether a contradiction is about a patient:
+// one of its signals, the type the text names, the declared type or the
+// target's resourceType, is Patient, so the reference may name another
+// patient. One between other types (a Practitioner reference whose entry is
+// another Practitioner) names none.
+func contradictsAPatient(namedType, declared string, target map[string]any) bool {
+	rt, _ := target["resourceType"].(string)
+	return namedType == "Patient" || declared == "Patient" || rt == "Patient"
+}
+
+// namesAnotherPatient reports whether a contradicting reference resolved to
+// target names a patient other than the bound one, the fence's
+// CompartmentError.otherPatient: its text names a Patient id that is not the
+// bound patient's, or its target is a Patient that is not the bound patient.
+// Any other contradiction names no other patient and is refused unmarked: one
+// whose every Patient signal is the bound patient (a reference naming a
+// Practitioner, or the bound Patient, whose entry is the bound Patient or a
+// Practitioner), and one whose only Patient signal is a declared type, which
+// names no id, as a declared-type contradiction was refused before.
+func (f patientFence) namesAnotherPatient(namedType, namedID string, target map[string]any, isContained bool) bool {
+	if namedType == "Patient" && !f.ids[namedID] {
+		return true
+	}
+	rt, _ := target["resourceType"].(string)
+	return rt == "Patient" && f.patient(target, isContained) != nil
+}
+
+// textContradictsAPatient reports whether a reference's own text names a type
+// or an id that target, the entry it resolves to, does not have, where one of
+// them is a Patient: the fence's reading of the reference's text (named,
+// contradiction, contradictsAPatient), for the involved list. A declared type
+// is not read here: the involved list names patients by what a reference's
+// text and target name, and a declared type names no patient.
+func textContradictsAPatient(ref string, target map[string]any) bool {
+	typ, id, named := patientFence{}.named(ref)
+	return named && contradiction(typ, id, "", target) != "" && contradictsAPatient(typ, "", target)
+}
+
+// refError is a reference's refusal; otherPatient is CompartmentError's.
+type refError struct {
+	Reason       string
+	otherPatient bool
+}
 
 // reference reports whether ref targets a Patient; a Patient target that is
 // not the bound patient, or a reference that cannot be resolved, is an
@@ -597,12 +728,12 @@ type refError struct{ Reason string }
 func (f patientFence) reference(v any, sc fenceScope) (bool, *refError) {
 	ref, ok := v.(map[string]any)
 	if !ok {
-		return false, &refError{"reference is not an object"}
+		return false, &refError{Reason: "reference is not an object"}
 	}
 	declared := ""
 	if raw, ok := ref["type"]; ok {
 		if declared, ok = raw.(string); !ok {
-			return false, &refError{"reference type is not a string"}
+			return false, &refError{Reason: "reference type is not a string"}
 		}
 	}
 	rawRef, hasRef := ref["reference"]
@@ -617,30 +748,31 @@ func (f patientFence) reference(v any, sc fenceScope) (bool, *refError) {
 		switch {
 		case sys == f.memberSystem && (declared == "" || declared == "Patient"):
 			if val != f.member {
-				return false, &refError{fenceAnotherPatientReference}
+				return false, &refError{fenceAnotherPatientReference, true}
 			}
 			return true, nil
 		case declared == "Patient":
-			return false, &refError{"patient identifier cannot be resolved"}
+			return false, &refError{Reason: "patient identifier cannot be resolved"}
 		case declared == "":
-			return false, &refError{"logical reference with no type cannot be resolved"}
+			return false, &refError{Reason: "logical reference with no type cannot be resolved"}
 		}
 		return false, nil
 	}
 	s, ok := rawRef.(string)
 	if !ok || s == "" {
-		return false, &refError{"reference is not a string"}
+		return false, &refError{Reason: "reference is not a string"}
 	}
+	namedType, namedID, _ := f.named(s)
 	target := func(res map[string]any, isContained bool) (bool, *refError) {
 		rt, _ := res["resourceType"].(string)
-		if declared != "" && declared != rt {
-			return false, &refError{"reference type contradicts its target"}
+		if why := contradiction(namedType, namedID, declared, res); why != "" {
+			return false, &refError{why, f.namesAnotherPatient(namedType, namedID, res, isContained)}
 		}
 		if rt != "Patient" {
 			return false, nil
 		}
 		if err := f.patient(res, isContained); err != nil {
-			return false, &refError{fenceAnotherPatientReference}
+			return false, &refError{fenceAnotherPatientReference, true}
 		}
 		return true, nil
 	}
@@ -650,7 +782,7 @@ func (f patientFence) reference(v any, sc fenceScope) (bool, *refError) {
 		}
 		res := sc.contained[s[1:]]
 		if res == nil {
-			return false, &refError{"contained reference cannot be resolved"}
+			return false, &refError{Reason: "contained reference cannot be resolved"}
 		}
 		return target(res, true)
 	}
@@ -669,31 +801,31 @@ func (f patientFence) reference(v any, sc fenceScope) (bool, *refError) {
 		if !matched {
 			// Another server's resource: allowed only when it is plainly
 			// not a Patient.
-			rt, ok := foreignType(s)
+			rt, _, ok := foreignType(s)
 			switch {
 			case !ok:
-				return false, &refError{"reference cannot be resolved"}
+				return false, &refError{Reason: "reference cannot be resolved"}
 			case rt == "Patient" || declared == "Patient":
-				return false, &refError{"patient on another server cannot be resolved"}
+				return false, &refError{Reason: "patient on another server cannot be resolved"}
 			case declared != "" && declared != rt:
-				return false, &refError{"reference type contradicts its target"}
+				return false, &refError{Reason: fenceTypeContradiction}
 			}
 			return false, nil
 		}
 	}
 	m := relativeRef.FindStringSubmatch(path)
 	if m == nil {
-		return false, &refError{"reference cannot be resolved"}
+		return false, &refError{Reason: "reference cannot be resolved"}
 	}
 	if declared != "" && declared != m[1] {
-		return false, &refError{"reference type contradicts its target"}
+		return false, &refError{Reason: fenceTypeContradiction}
 	}
 	if m[1] != "Patient" {
 		return false, nil
 	}
 	key := m[1] + "/" + m[2]
 	if sc.entries != nil && sc.entries.ambiguous[key] {
-		return false, &refError{"reference names several entries"}
+		return false, &refError{Reason: "reference names several entries"}
 	}
 	if sc.entries != nil {
 		if entry := sc.entries.typeID[key]; entry != nil {
@@ -703,7 +835,7 @@ func (f patientFence) reference(v any, sc fenceScope) (bool, *refError) {
 		}
 	}
 	if !f.ids[m[2]] {
-		return false, &refError{fenceAnotherPatientReference}
+		return false, &refError{fenceAnotherPatientReference, true}
 	}
 	return true, nil
 }

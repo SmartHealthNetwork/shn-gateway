@@ -27,6 +27,7 @@ const (
 	reasonCoveragesNameTwoPayers           refusalReason = msgCoveragesNameTwoPayers
 	reasonCRDLineUnchanged                 refusalReason = msgCRDLineUnchanged
 	reasonDTRLineUnchanged                 refusalReason = msgDTRLineUnchanged
+	reasonDTRCallLineUnchanged             refusalReason = msgDTRCallLineUnchanged
 	reasonFramedDTRUnsupported             refusalReason = "payer gateway does not support framed DTR operations (upgrade required)"
 	reasonCDexReturnPathNoPayer            refusalReason = errCDexReturnPathNoPayer
 	reasonCDexSubmissionNoPayer            refusalReason = errCDexSubmissionNoPayer
@@ -50,6 +51,7 @@ const (
 	reasonAttachmentOverDeclared           refusalReason = errAttachmentTooLarge
 	reasonEligibilityBatchLimit            refusalReason = msgEligibilityBatchLimit
 	reasonCDexReadPlainBase                refusalReason = errCDexReadPlainBase
+	reasonCDexBaseUnknown                  refusalReason = errCDexBaseUnknown
 	reasonCDexReadPath                     refusalReason = errCDexReadPath
 	reasonCDexReadBody                     refusalReason = errCDexReadBody
 	reasonPASBaseNoPayer                   refusalReason = errPASBaseNoPayer
@@ -123,6 +125,32 @@ const (
 	// A URN Claim.patient an entry whose fullUrl cannot be read may answer
 	// too: the patient cannot be identified (authority).
 	reasonPASPatientReferenceAmbiguous refusalReason = errPASPatientReferenceAmbiguousText
+	// A request that cannot be read: authority (no subject can be bound),
+	// integrity (a member name repeated) or limit, by the error that read
+	// it (unreadableRule, contentReadRule).
+	reasonCRDRequestUnreadable        refusalReason = "parse cds request failed"
+	reasonCRDNoPatientID              refusalReason = "missing context.patientId"
+	reasonCRDUnknownService           refusalReason = "unknown CDS service"
+	reasonEligibilityUnreadable       refusalReason = "parse eligibility request failed"
+	reasonEligibilityMemberUnreadable refusalReason = "parse member failed"
+	reasonPASInquiryUnreadable        refusalReason = "parse inquiry bundle failed"
+	reasonPASInquiryNotABundle        refusalReason = "PAS inquiry is not a Bundle"
+	reasonPASInquiryEntryUnreadable   refusalReason = "parse inquiry bundle entry failed"
+	reasonPASInquiryClaimUnreadable   refusalReason = "parse inquiry Claim failed"
+	reasonPASInquiryClaimNoPatient    refusalReason = "PAS inquiry Claim missing patient"
+	reasonPASInquiryNoClaimPatient    refusalReason = "PAS inquiry Bundle missing Claim.patient"
+)
+
+// The refusals of module 1's scenario routes' requests, before any leg.
+const (
+	reasonScenarioNoMember          refusalReason = "member is required"
+	reasonScenarioNoContinuation    refusalReason = "continuation is required"
+	reasonContinuationUnknown       refusalReason = ContinuationUnknownMessage
+	reasonContinuationLost          refusalReason = ContinuationLostMessage
+	reasonScenarioNoCanaryTwin      refusalReason = "no canary twin for member"
+	reasonScenarioUnknownPersonaSet refusalReason = "unknown personaSet"
+	reasonScenarioUnknownBranch     refusalReason = "unknown branch"
+	reasonScenarioNoPendingScenario refusalReason = "no such pending scenario"
 )
 
 // The refusals of a provider ingress route's scope (workstream_pa_routescope.go);
@@ -136,6 +164,22 @@ const (
 	reasonScopeCDexPayers  refusalReason = "insufficient_scope: this route lists the payers' attachment addresses and takes a bearer granted a scope that a route under those addresses takes, with no query, or " + ProviderUmbrellaScope
 	reasonScopeEligibility refusalReason = "insufficient_scope: this route takes a bearer granted a scope that permits creating a CoverageEligibilityRequest, such as system/CoverageEligibilityRequest.write, system/CoverageEligibilityRequest.c, system/*.c or " + ProviderUmbrellaScope + ", with no query"
 	reasonScopeAttachment  refusalReason = "insufficient_scope: this route takes a bearer granted a scope that permits creating a DocumentReference or a QuestionnaireResponse, such as system/DocumentReference.write, system/QuestionnaireResponse.write, system/*.c or " + ProviderUmbrellaScope + ", with no query"
+	reasonScopeDTRExpand   refusalReason = "insufficient_scope: this route takes a bearer granted a scope that permits reading a ValueSet, such as system/ValueSet.read, system/ValueSet.r, system/valueset.rs, system/*.read or " + ProviderUmbrellaScope + ", with no query"
+)
+
+// The refusals of a DTR client's ValueSet $expand and its
+// $log-questionnaire-errors report that only the provider's gateway makes
+// (workstream_pa_dtr_terminology.go).
+const (
+	reasonDTRCallUnknownPayer   refusalReason = errDTRCallUnknownPayer
+	reasonDTRExpandNoPayer      refusalReason = errDTRExpandNoPayer
+	reasonDTRExpandConflicted   refusalReason = errDTRExpandConflicted
+	reasonDTRExpandNotAPayer    refusalReason = errDTRExpandNotAPayer
+	reasonDTRExpandTooMany      refusalReason = errDTRExpandTooMany
+	reasonDTRErrorLogNoPayer    refusalReason = errDTRErrorLogNoPayer
+	reasonDTRErrorLogConflicted refusalReason = errDTRErrorLogConflicted
+	reasonDTRErrorLogNotAPayer  refusalReason = errDTRErrorLogNotAPayer
+	reasonDTRErrorLogTooMany    refusalReason = errDTRErrorLogTooMany
 )
 
 // paRefusalReasons are the PA adapter's registered reasons.
@@ -147,7 +191,7 @@ func paRefusalReasons() []refusalReason {
 		reasonNextQuestionNotInput, reasonNextQuestionTwoWays, reasonNextQuestionNoSubject, reasonNextQuestionNotPatient,
 		reasonNoCoverage, reasonNoCoverageToRouteBy,
 		reasonCoverageNotSearchable, reasonCoverageUnreadable, reasonCoveragesNameTwoPayers,
-		reasonCRDLineUnchanged, reasonDTRLineUnchanged, reasonFramedDTRUnsupported,
+		reasonCRDLineUnchanged, reasonDTRLineUnchanged, reasonDTRCallLineUnchanged, reasonFramedDTRUnsupported,
 		reasonCDexReturnPathNoPayer, reasonCDexSubmissionNoPayer, reasonCDexRequestNoProvider,
 		reasonCDexRequestOwnerUnreadable, reasonCDexRequestOwnerNoProvider,
 		reasonCDexRequestOwnerTwoProviders, reasonEligibilityTwoPayers, reasonEligibilityNoPayer,
@@ -156,7 +200,7 @@ func paRefusalReasons() []refusalReason {
 		reasonNextQuestionIssuerConflicted, reasonNextQuestionIssuerNotAPayer, reasonNextQuestionIssuerTooMany,
 		reasonAttachmentBudget, reasonAttachmentOverDeclared,
 		reasonEligibilityBatchLimit,
-		reasonCDexReadPlainBase, reasonCDexReadPath, reasonCDexReadBody,
+		reasonCDexReadPlainBase, reasonCDexBaseUnknown, reasonCDexReadPath, reasonCDexReadBody,
 		reasonSubscriberHistory, reasonSubscriberTypeStatus, reasonSubscriberInteraction,
 		reasonSubscriberSearch, reasonSubscriberOneEndpoint, reasonSubscriberBody, reasonSubscriberIfMatch, reasonSubscriberPrefer,
 		reasonSubscriberEndpoint, reasonSubscriberEndpointLoop, reasonSubscriberSearchLoop, reasonSubscriberNotASubscription, reasonSubscriberHoldsResource,
@@ -170,6 +214,10 @@ func paRefusalReasons() []refusalReason {
 		reasonPASNotifyNotSubscribers, reasonPASNotifyNoPatient, reasonPASNotifyOverLimit,
 		reasonScopeCDSService, reasonScopeDTR, reasonScopePASSubmit, reasonScopePASInquire,
 		reasonScopePASPayers, reasonScopeCDexPayers, reasonScopeEligibility, reasonScopeAttachment,
+		reasonScopeDTRExpand,
+		reasonDTRCallUnknownPayer,
+		reasonDTRExpandNoPayer, reasonDTRExpandConflicted, reasonDTRExpandNotAPayer, reasonDTRExpandTooMany,
+		reasonDTRErrorLogNoPayer, reasonDTRErrorLogConflicted, reasonDTRErrorLogNotAPayer, reasonDTRErrorLogTooMany,
 		reasonPASSubscriptionNoPayer,
 		reasonDTRPackageUnreadable, reasonDTRPackagePastLimits, reasonDTRCannotBind,
 		reasonDTRCoverageNamesNoPatient, reasonDTROrderNamesNoPatient,
@@ -179,6 +227,13 @@ func paRefusalReasons() []refusalReason {
 		reasonPASAmendmentMayBeUnread,
 		reasonPASUpdateBundleUnreadable, reasonPASUpdateNotABundle, reasonPASUpdateClaimUnreadable,
 		reasonPASPatientReferenceAmbiguous,
+		reasonCRDRequestUnreadable, reasonCRDNoPatientID, reasonCRDUnknownService,
+		reasonEligibilityUnreadable, reasonEligibilityMemberUnreadable,
+		reasonPASInquiryUnreadable, reasonPASInquiryNotABundle, reasonPASInquiryEntryUnreadable,
+		reasonPASInquiryClaimUnreadable, reasonPASInquiryClaimNoPatient, reasonPASInquiryNoClaimPatient,
+		reasonScenarioNoMember, reasonScenarioNoContinuation, reasonContinuationUnknown, reasonContinuationLost,
+		reasonScenarioNoCanaryTwin, reasonScenarioUnknownPersonaSet, reasonScenarioUnknownBranch,
+		reasonScenarioNoPendingScenario,
 	}
 }
 

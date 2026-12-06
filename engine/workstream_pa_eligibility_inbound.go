@@ -55,7 +55,10 @@ func (g *Gateway) handleEligibilityInbound(w http.ResponseWriter, r *http.Reques
 			g.refuseInbound(w, r, legEligibility, env, tok, answerTok, http.StatusBadRequest, msg, nil)
 			return
 		}
-		g.refuseInbound(w, r, legEligibility, env, tok, answerTok, http.StatusBadRequest, "parse member failed", nil)
+		// Any other request that cannot be read, as on the provider's
+		// ingress (unreadableRule).
+		exchangeOf(ctx).refusingFor(unreadableRule(err), reasonEligibilityMemberUnreadable)
+		g.refuseInbound(w, r, legEligibility, env, tok, answerTok, http.StatusBadRequest, string(reasonEligibilityMemberUnreadable), nil)
 	}
 	subs, err := eligibilitySubmissions(cerJSON)
 	if err != nil {
@@ -342,11 +345,12 @@ func (g *Gateway) forwardEligibilityInbound(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	// The table lets this leg's answer be authored (the records path builds
-	// it); a forwarded answer is only ever the payer's own, relayed.
+	// it); a forwarded answer is only ever the payer's own, relayed exactly or
+	// without its Location (E-24, the one edit the table admits here).
 	k := answerKey(leg, relay.OutcomeAnswered)
 	responseFHIR, err := g.admit(result.Response, k)
-	if err == nil && result.Response.Ownership() != relay.OwnershipRelayed {
-		err = fmt.Errorf("%s answer from a declared eligibility endpoint is %s, want relayed", leg, result.Response.Ownership())
+	if own := result.Response.Ownership(); err == nil && own != relay.OwnershipRelayed && own != relay.OwnershipEdited {
+		err = fmt.Errorf("%s answer from a declared eligibility endpoint is %s, want relayed, or edited by %s", leg, own, relay.EditAnswerLocationRemove)
 		g.ownershipRefused(k, err)
 	}
 	if err != nil {

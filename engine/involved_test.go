@@ -209,6 +209,46 @@ func TestCarriedMembers_ReadsMembersAsEachLegsSubjectBindingDoes(t *testing.T) {
 	}
 }
 
+// A reference whose own text names a type or an id its carried target (the
+// entry its fullUrl resolves to) does not have is one the patient fence
+// refuses: its patient is uncertain, so the involved list records the
+// omission (unreadable), and names every patient either reading names, never
+// fewer: the patient the text names, and the carried Patient it resolves to.
+// A reference whose text and target agree, that names no type (urn:uuid:), or
+// whose contradiction is between other types, records no omission.
+func TestCarriedMembers_AContradictingReferenceIsUnreadableAndNamesBothReadings(t *testing.T) {
+	ehr := "https://ehr.example/fhir"
+	bundle := func(actor2, fullURL, target string) string {
+		return `{"resourceType":"Bundle","type":"searchset","entry":[{"resource":{"resourceType":"Appointment","id":"a","status":"booked","participant":[` +
+			`{"actor":{"reference":"Patient/example"}},{"actor":{"reference":"` + actor2 + `"}}]}},` +
+			`{"fullUrl":"` + fullURL + `","resource":` + target + `}]}`
+	}
+	practitioner := `{"resourceType":"Practitioner","id":"dr"}`
+	for name, c := range map[string]struct {
+		value      string
+		want       []string
+		unreadable bool
+	}{
+		"agrees: names a Practitioner, resolves to it":              {bundle(ehr+"/Practitioner/dr", ehr+"/Practitioner/dr", practitioner), []string{"example"}, false},
+		"no type: a urn:uuid: resolves to a Practitioner":           {bundle("urn:uuid:11111111-1111-1111-1111-111111111111", "urn:uuid:11111111-1111-1111-1111-111111111111", practitioner), []string{"example"}, false},
+		"type: names Patient/other, resolves to a Practitioner":     {bundle(ehr+"/Patient/other", ehr+"/Patient/other", practitioner), []string{"example", "other"}, true},
+		"type: relative fullUrl Patient/other holds a Practitioner": {bundle("Patient/other", "Patient/other", practitioner), []string{"example", "other"}, true},
+		"type: names a Practitioner, resolves to Patient third":     {bundle(ehr+"/Practitioner/dr", ehr+"/Practitioner/dr", `{"resourceType":"Patient","id":"third"}`), []string{"example", "third"}, true},
+		"id: names Patient/other, resolves to Patient example":      {bundle(ehr+"/Patient/other", ehr+"/Patient/other", `{"resourceType":"Patient","id":"example"}`), []string{"example", "other"}, true},
+		// A contradiction between other types names no patient.
+		"no patient: names a Practitioner, resolves to another Practitioner": {bundle(ehr+"/Practitioner/dr", ehr+"/Practitioner/dr", `{"resourceType":"Practitioner","id":"nurse"}`), []string{"example"}, false},
+	} {
+		view, err := strictView([]byte(c.value))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, unreadable := carriedMembersIn(view, "crd-order-select")
+		if !slices.Equal(got, c.want) || unreadable != c.unreadable {
+			t.Errorf("%s: members %v unreadable %v, want %v %v", name, got, unreadable, c.want, c.unreadable)
+		}
+	}
+}
+
 // The involved list reads a request as the leg's deciding readers do: a
 // request that repeats a member name, exactly or in another case, can be
 // read two ways, so it names no member, as an unreadable request names none,

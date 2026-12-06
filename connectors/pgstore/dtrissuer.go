@@ -40,7 +40,7 @@ import (
 )
 
 // The durable store ships the DTR issuer record.
-var _ engine.DTRIssuerStore = (*PgStore)(nil)
+var _ engine.DTRIssuerURLStore = (*PgStore)(nil)
 
 // recordDTRIssuerSQL writes k → rec in one statement. $6 is now, $7 the
 // retention cutoff (now - engine.DTRIssuerRetention).
@@ -131,6 +131,49 @@ SELECT payer_id, line, conflicted FROM gw_dtr_issuer
 	case err != nil:
 		return engine.DTRIssuerRecord{}, engine.DTRIssuerNone, fmt.Errorf("pgstore: LookupDTRIssuer: %w", err)
 	case conflicted:
+		return engine.DTRIssuerRecord{}, engine.DTRIssuerConflicted, nil
+	}
+	return rec, engine.DTRIssuerFound, nil
+}
+
+// LookupDTRIssuerURL resolves url across its versions. See
+// engine.DTRIssuerURLStore. One statement reads the url's live rows by the
+// primary key's (holder, url) prefix: how many payers they name, whether any
+// is conflicted, and the most recently changed (of two changed at once, the
+// greater version, compared byte by byte as Go compares strings), so it
+// answers as engine.MemDTRIssuers does, its times kept to the microsecond: of
+// two rows changed within one, the record returned may differ in its Line,
+// which routing does not read. A
+// store failure is returned, never read as none.
+func (s *PgStore) LookupDTRIssuerURL(url string) (engine.DTRIssuerRecord, engine.DTRIssuerLookup, error) {
+	if !engine.ValidDTRIssuerKey(engine.DTRIssuerKey{URL: url}) {
+		return engine.DTRIssuerRecord{}, engine.DTRIssuerNone, engine.ErrDTRIssuerKey
+	}
+	ctx, cancel := storeCtx()
+	defer cancel()
+	s.maybePurgeDTRIssuers(ctx)
+	cutoff := s.now().Truncate(time.Microsecond).Add(-engine.DTRIssuerRetention)
+	var (
+		rec        engine.DTRIssuerRecord
+		payers     int
+		conflicted bool
+	)
+	err := s.pool.QueryRow(ctx, `
+WITH live AS (
+  SELECT payer_id, line, conflicted, changed_at, canonical_version FROM gw_dtr_issuer
+   WHERE holder_id=$1 AND canonical_url=$2 AND changed_at > $3)
+SELECT (SELECT count(DISTINCT payer_id) FROM live),
+       (SELECT coalesce(bool_or(conflicted), false) FROM live),
+       latest.payer_id, latest.line
+  FROM (SELECT payer_id, line FROM live
+         ORDER BY changed_at DESC, canonical_version COLLATE "C" DESC LIMIT 1) AS latest`,
+		s.holderID, url, cutoff).Scan(&payers, &conflicted, &rec.Payer, &rec.Line)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return engine.DTRIssuerRecord{}, engine.DTRIssuerNone, nil
+	case err != nil:
+		return engine.DTRIssuerRecord{}, engine.DTRIssuerNone, fmt.Errorf("pgstore: LookupDTRIssuerURL: %w", err)
+	case conflicted || payers > 1:
 		return engine.DTRIssuerRecord{}, engine.DTRIssuerConflicted, nil
 	}
 	return rec, engine.DTRIssuerFound, nil

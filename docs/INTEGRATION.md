@@ -916,7 +916,12 @@ system within a provider's PAS request (the `$submit`, update and `$inquire` for
 a provider's Subscription to the PAS topic, and each read of your system of record within those
 legs) names the provider the network authenticated as the sender, in
 `X-SHN-Requester: <provider participant id>; identifiers="<system>|<value> …"`, with the NPIs the
-network attests for it. Your gateway sets it alone and never carries one from a caller. It is
+network attests for it. From shn-gateway v1.19.0 so does every call within a provider's coverage
+eligibility request, its DTR questionnaire requests (`$questionnaire-package` and each
+`$next-question` round), its DTR client's ValueSet `$expand` and `$log-questionnaire-errors`
+report, its documentation submission (`$submit-attachment`) and each hook call of
+its CRD request, the reads of your system of record within them included; the read of your CDS
+service listing serves every CRD request and names no one. Your gateway sets it alone and never carries one from a caller. It is
 information only, so a system that ignores it receives exactly what it did before; trust it on
 your gateway's own client alone, and strip or ignore it from any other client your endpoint takes.
 A claim naming another provider organization than the sender's is carried and observed, never

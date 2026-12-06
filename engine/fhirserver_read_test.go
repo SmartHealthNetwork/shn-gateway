@@ -924,11 +924,13 @@ func TestExchangeRecord_CRDNoCoverageToRouteByIsARoutingRefusal(t *testing.T) {
 			wantRefusal(t, got.only(t), http.StatusPreconditionFailed, RefusedByProviderGateway, RefusalRouting)
 		})
 	}
-	// An answer that contradicts the request is the EHR's server answering
-	// wrongly, not a refusal: recorded other, with no refusing party or rule.
+	// Another patient's coverage is the fidelity of the gateway's own edit
+	// (E-07 carries what the read returns), refused at its build, from
+	// v1.19.0 (TestFillFence_AnotherPatientsFHIRServerCoverageIsTheEditsFidelity).
+	// Another Organization answered is the EHR's server answering wrongly,
+	// not a refusal: recorded other, with no refusing party or rule.
 	for name, handler := range map[string]func(http.ResponseWriter, *http.Request){
-		"another patient's coverage": ehrAnswer(200, "application/fhir+json", coverageSearchset("someone-else", "00001")),
-		"another Organization":       ehrRoutes(bareRefSearchset("o1"), ehrAnswer(200, "application/json", payorOrganization("o2", "00001"))),
+		"another Organization": ehrRoutes(bareRefSearchset("o1"), ehrAnswer(200, "application/json", payorOrganization("o2", "00001"))),
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEHRServer(t, handler)

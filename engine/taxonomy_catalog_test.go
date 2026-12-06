@@ -174,6 +174,7 @@ func TestPACatalog_SeamsAndOperationHeaders(t *testing.T) {
 		"cdex-attachment-request": "provider-native", "cdex-task-status": "provider-native", "cdex-task-subscribe": "provider-native",
 		"cdex-task-signal": "payer-native", "pas-subscription-subscribe": "payer-native",
 		"pas-subscription-signal": "provider-native", "pas-subscription-notify": "provider-native",
+		"dtr-valueset-expand": "payer-native", "dtr-questionnaire-error-log": "payer-native",
 	}
 	if len(paCatalog) != len(wantSeam) {
 		t.Fatalf("%d catalog legs, %d pinned", len(paCatalog), len(wantSeam))

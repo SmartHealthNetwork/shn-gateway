@@ -278,10 +278,14 @@ func TestOrigination_OwnAnswersAfterALegSayWhichLegsWereCarried(t *testing.T) {
 					t.Fatalf("legs carried %v, want the answer after %s", legs, row.after)
 				}
 				wantCarried(t, rec.Body.String(), legs...)
-				// Recorded as before: the gateway's own answer, on no
-				// network rule (the exchange's fallback for an answer it
-				// wrote itself).
-				wantRefusal(t, onlyRecord(t, recs), row.status, RefusedByProviderGateway, ExchangeOther)
+				// The gateway's own failure to use an answered leg: other,
+				// never a refusal, and marked the network's fault.
+				if r := onlyRecord(t, recs); r.Outcome != ExchangeOther || r.RefusedBy != "" || r.Rule != "" || r.Status != row.status {
+					t.Fatalf("record = %s %s/%s status %d, want other status %d", r.Outcome, r.RefusedBy, r.Rule, r.Status, row.status)
+				}
+				if got := rec.Header().Get(RefusalHeader); got != RefusalMarkFault {
+					t.Fatalf("%s = %q, want %q", RefusalHeader, got, RefusalMarkFault)
+				}
 			})
 		}
 	}

@@ -251,6 +251,12 @@ var providerOtherRoutes = []string{
 	"POST /Questionnaire/$next-question",
 	"POST /dtr/payer/{payer}/{rest...}",
 	"POST /dtr/fetch-server/{payer}/{line}/{tag}/Questionnaire/$next-question",
+	// A DTR client's $expand and error report, at a payer's DTR base and the
+	// plain base.
+	"POST /dtr/payer/{payer}/ValueSet/$expand",
+	"POST /ValueSet/$expand",
+	"POST /dtr/payer/{payer}/Questionnaire/$log-questionnaire-errors",
+	"POST /Questionnaire/$log-questionnaire-errors",
 	"POST /Claim/$submit",
 	"POST /Claim/$inquire",
 	// PAS at each payer's base, the payers' bases,

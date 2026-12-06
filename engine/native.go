@@ -168,18 +168,24 @@ func forwardHeadersFrom(ctx context.Context) http.Header {
 // bases carries them; the token endpoint never does, and neither does a
 // redirect hop to another origin than the request's own. nil or empty ⇒
 // nothing added.
-// X-Correlation-Id is never one of them: on a request to the partner's system
-// it is only ever the leg's id, set by the gateway.
+// A header the gateway sets itself (BackendRequestHeaders: X-Correlation-Id,
+// X-SHN-Requester, X-SHN-Edited among them) is never one of them: on a
+// request to the partner's system it is only ever the gateway's own, or absent.
 func WithBackendHeaders(h http.Header) NativeOption {
 	return func(n *nativeResponder) {
 		if len(h) == 0 {
 			return
 		}
 		n.backendHeaders = h.Clone()
+		own := BackendRequestHeaders()
 		for k := range n.backendHeaders {
-			if strings.EqualFold(k, CorrelationHeader) {
+			if slices.Contains(own, http.CanonicalHeaderKey(k)) {
 				delete(n.backendHeaders, k)
 			}
+		}
+		if len(n.backendHeaders) == 0 {
+			n.backendHeaders = nil
+			return
 		}
 		// They were configured for the partner's own origin: a redirect to
 		// another origin carries none of them, as it carries no Authorization.
@@ -487,13 +493,18 @@ func (n *nativeResponder) sendVia(ctx context.Context, client *http.Client, meth
 		req.Header.Set("Accept", "application/fhir+json")
 	} else {
 		// Each leg's own media type (or the sender's declared FHIR media
-		// type), as a direct client would send it — never application/json
-		// on a FHIR operation.
+		// type), as a direct client would send it: application/json on a
+		// FHIR operation only when its sender declared it.
 		ct := nativeRequestMediaType(ctx, p)
 		req.Header.Set("Content-Type", ct)
 		req.Header.Set("Accept", acceptFor(ct))
 	}
 	n.applyBackendHeaders(req)
+	// The requester's Prefer, as its gateway framed it, on the leg's forward
+	// alone (requestpreferences.go); the Accept above is the leg's own. The
+	// backend headers never carry a Prefer (BackendRequestHeaders), so only a
+	// subscriber's own, on this forward, can win over it.
+	applyRequestPreferences(ctx, req, forwardHeadersFrom(ctx))
 	// The headers a leg's handler sets on this forward (withForwardHeaders: a
 	// subscriber's If-Match and Prefer, and an edit its gateway disclosed), and the disclosure
 	// of each registered edit the network discloses on it (E-11).
@@ -601,13 +612,24 @@ func (n *nativeResponder) sendVia(ctx context.Context, client *http.Client, meth
 	x.sent(p)
 	systemAnswered(ctx)
 	defer resp.Body.Close()
-	rb, err := readCapped(resp.Body, maxPartnerBody)
-	n.emitDiagnostic(ctx, "native.response", rb, resp.StatusCode, diagnosticReadDetail(err, len(rb)), req, resp.Header)
+	// The answer is read to the limit its requester reads on this leg
+	// (answerBodyLimit): 8 MiB unless the leg's requester reads more. One
+	// over 8 MiB holds the body budget until it is answered.
+	bodyLimit := answerBodyLimit(ctx, leg)
+	counted := &countingReader{r: resp.Body}
+	rb, err := readLargeAnswer(counted, resp.ContentLength, int64(bodyLimit), func() bool { return takeAnswerBudget(ctx) }, errAnswerAtCapacity)
+	n.emitDiagnostic(ctx, "native.response", rb, resp.StatusCode, diagnosticReadDetail(err, len(rb), bodyLimit), req, resp.Header)
 	// An answer over what this gateway reads is never relayed cut short: the
 	// system answered, so the refusal says it was delivered (responderFailed).
 	if isBodyTooLarge(err) {
 		x.backend(resp.StatusCode, x.since(n.now, callStart), backendClass(resp.StatusCode, nil))
-		return upstreamReply{}, LegResult{}, &upstreamFailure{err: fmt.Errorf("upstream %s answer over %d bytes: %w", label, maxPartnerBody, errAnswerTooLarge), sent: true}
+		return upstreamReply{}, LegResult{}, &upstreamFailure{err: fmt.Errorf("upstream %s answer over %d bytes: %w", label, bodyLimit, errAnswerTooLarge), sent: true, answerRead: counted.n}
+	}
+	// An answer over 8 MiB this gateway has no room to hold now is refused
+	// as delivered too, with a wait: the system answered.
+	if errors.Is(err, errAnswerAtCapacity) {
+		x.backend(resp.StatusCode, x.since(n.now, callStart), backendClass(resp.StatusCode, nil))
+		return upstreamReply{}, LegResult{}, &upstreamFailure{err: fmt.Errorf("upstream %s answer over %d bytes: %w", label, maxPartnerBody, errAnswerAtCapacity), sent: true, answerRead: counted.n}
 	}
 	if capture != nil {
 		capture.response = append([]byte(nil), rb...)

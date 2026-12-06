@@ -104,6 +104,18 @@ func requesterIngresses() map[string]requesterIngress {
 		}, func(t *testing.T, env *inProcessExchange) *http.Request {
 			return httptest.NewRequest(http.MethodPost, "/Questionnaire/$questionnaire-package", bytes.NewReader(dtrBody))
 		}},
+		// A DTR client's $expand and error report, at the plain base routed
+		// by the issuer record, carry the client's bytes as sent.
+		"DTR $expand": {RouteDTRExpand, "pa.dtr", func(*testing.T) []byte { return termCases[0].answer }, func(t *testing.T, env *inProcessExchange) {
+			recordTerm(t, env, termCases[0].key, "")
+		}, func(t *testing.T, env *inProcessExchange) *http.Request {
+			return httptest.NewRequest(http.MethodPost, termCases[0].plain, bytes.NewReader(termCases[0].body(termCases[0].canonical(termCases[0].key))))
+		}},
+		"DTR error report": {RouteDTRErrorLog, "pa.dtr", func(*testing.T) []byte { return termCases[1].answer }, func(t *testing.T, env *inProcessExchange) {
+			recordTerm(t, env, termCases[1].key, "")
+		}, func(t *testing.T, env *inProcessExchange) *http.Request {
+			return httptest.NewRequest(http.MethodPost, termCases[1].plain, bytes.NewReader(termCases[1].body(termCases[1].canonical(termCases[1].key))))
+		}},
 		// The PAS ingress carries the EHR's Bundle as sent; OriginateLeg
 		// fills in its line.
 		"PAS": {RoutePAS, "pa.pas", func(*testing.T) []byte { return levelPASPayerAnswer }, nil,
@@ -296,6 +308,11 @@ func TestLineCarry_NativeRequestAWalkWouldChangeIsCarriedAsSent(t *testing.T) {
 							t.Fatalf("answer %d %s (network hits %d), want 422 before the network", rec.Code, rec.Body, env.routeHitCount())
 						}
 						wantRefusal(t, x, http.StatusUnprocessableEntity, RefusedByProviderGateway, RefusalRouting)
+						// The record states the sentence the participant was
+						// given, never another leg's.
+						if x.RefusalReason == "" || !strings.Contains(rec.Body.String(), x.RefusalReason) {
+							t.Fatalf("recorded reason %q, want the sentence answered in %s", x.RefusalReason, rec.Body)
+						}
 						return
 					}
 					if rec.Code != http.StatusOK {

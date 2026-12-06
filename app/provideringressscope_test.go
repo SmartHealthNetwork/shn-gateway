@@ -3,6 +3,8 @@
 package app
 
 import (
+	"bytes"
+	"log"
 	"strings"
 	"testing"
 
@@ -53,6 +55,43 @@ func TestLoadConfig_ProviderIngressScopes(t *testing.T) {
 		t.Run("boots with "+scopes, func(t *testing.T) {
 			if _, err := load(scoped(scopes)); err != nil {
 				t.Fatalf("%s: %v", scopes, err)
+			}
+		})
+	}
+	// A ValueSet scope SMART does not spell, on the resource type a DTR
+	// client's $expand route takes from shn-gateway v1.19.0: a registration
+	// that started before the route came still starts, warned of by client
+	// and each such scope, naming the release that will refuse it, and
+	// saying whether the client's other scopes still admit it to the route;
+	// SMART's spelling and the DTR IG's own warn of nothing.
+	for scopes, row := range map[string]struct {
+		warns  []string
+		effect string
+	}{
+		`["system/Davinci.write","system/valueset.read"]`:            {[]string{"system/valueset.read"}, "the client's other scopes still admit it to the ValueSet routes"},
+		`["system/*.read","system/valueset.r"]`:                      {[]string{"system/valueset.r"}, "the client's other scopes still admit it to the ValueSet routes"},
+		`["system/Claim.c","system/VALUESET.r"]`:                     {[]string{"system/VALUESET.r"}, "so the ValueSet routes refuse the client 403 insufficient_scope"},
+		`["system/Claim.c","system/valueset.r","system/ValueSet.x"]`: {[]string{"system/valueset.r", "system/ValueSet.x"}, "so the ValueSet routes refuse the client 403 insufficient_scope"},
+		`["system/ValueSet.read","system/valueset.rs"]`:              {},
+	} {
+		t.Run("boots, warning, with "+scopes, func(t *testing.T) {
+			var output bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&output)
+			defer log.SetOutput(previous)
+			if _, err := load(scoped(scopes)); err != nil {
+				t.Fatalf("%s: %v, want the gateway to start", scopes, err)
+			}
+			got := output.String()
+			if n := strings.Count(got, "WARNING: ingress client"); n != len(row.warns) {
+				t.Fatalf("%s: %d warnings in %q, want %d", scopes, n, got, len(row.warns))
+			}
+			for _, w := range row.warns {
+				for _, want := range []string{`"` + w + `"`, row.effect, "from shn-gateway v2.0.0 the gateway will not start with it"} {
+					if !strings.Contains(got, want) {
+						t.Errorf("%s: the start-up log %q lacks %q", scopes, got, want)
+					}
+				}
 			}
 		})
 	}

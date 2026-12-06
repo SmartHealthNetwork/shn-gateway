@@ -77,19 +77,25 @@ func TestEligibility_EachGatewayReadsTheRequestOneWayOnly(t *testing.T) {
 						}
 						return
 					}
-					want, rule := row.message, RefusalAuthority
+					want, rule, reasoned := row.message, RefusalAuthority, true
+					unreadable := false
 					switch {
 					case row.repeats:
 						rule = RefusalIntegrity
 					case form.name == "in a Bundle" && row.name == "type named in another case":
-						want, rule = "the Bundle's entries cannot be read one way only", ExchangeOther
+						// The Bundle's entries are read before any request
+						// in them: none can be read, so no patient is bound.
+						want, reasoned, unreadable = "the Bundle's entries cannot be read one way only", false, true
 					}
 					refusedBeforeTheNetwork(t, env, rec, http.StatusBadRequest, want)
 					if strings.Contains(rec.Body.String(), anotherHeldMember) {
 						t.Fatalf("the refusal echoes a value: %s", rec.Body.String())
 					}
 					wantRefusal(t, x, http.StatusBadRequest, RefusedByProviderGateway, rule)
-					if rule != ExchangeOther {
+					if unreadable && x.RefusalReason != string(reasonEligibilityUnreadable) {
+						t.Fatalf("reason %q, want %q", x.RefusalReason, reasonEligibilityUnreadable)
+					}
+					if reasoned {
 						wantReasonInAnswer(t, x, rec.Body.String())
 						want := reasonEligibilityAnotherCase
 						if row.repeats {
@@ -141,9 +147,9 @@ func TestEligibility_EachGatewayReadsTheRequestOneWayOnly(t *testing.T) {
 						case row.repeats:
 							rule = RefusalIntegrity
 						case form.name == "in a Bundle" && row.name == "type named in another case":
-							// An entry with no typed resource: the Bundle was
-							// refused so before.
-							want, rule = "parse member failed", ExchangeOther
+							// An entry with no typed resource: no request in
+							// the Bundle can be read, so no patient is bound.
+							want = "parse member failed"
 						}
 						if ans.status != http.StatusBadRequest || !strings.Contains(string(ans.body), want) {
 							t.Fatalf("answer %d %s, want 400 %s", ans.status, ans.body, want)

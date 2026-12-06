@@ -34,7 +34,7 @@ lane cannot check is passed through as `Terminology_PassThrough_TX_Message`, wit
   `repeat` marks, answered on 2026-11-28 by three local HAPI FHIR 9.0.0 validator lanes
   (`hapiproject/hapi` `v9.0.0-1`, the digest-pinned engine and backported WAR, each lane's IG
   closure and the validation-support package), freshly restarted, the requests re-sent in
-  recorded order by a replay script. HAPI FHIR 9.0 reports the code system it cannot check as one
+  recorded order. HAPI FHIR 9.0 reports the code system it cannot check as one
   `UNKNOWN_CODESYSTEM` issue, in the words HAPI FHIR 8 passed through, and adds no
   `Terminology_TX_NoValid_1_CC` beside it. The literal and sentinel Claims are answered byte for
   byte as before. In the bundle answers three other things change, all with the engine:

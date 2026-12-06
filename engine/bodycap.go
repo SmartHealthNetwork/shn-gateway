@@ -62,7 +62,7 @@ func writeUnsupportedCoding(w http.ResponseWriter) {
 // readIngressBody reads an ingress request's body up to limit. A body over it
 // is refused 413 as routing; a body in a content coding the gateway does not
 // decode, 415 as message integrity; any other read failure is answered 400 as
-// before. It reports whether the body was read whole.
+// before, as message integrity. It reports whether the body was read whole.
 func readIngressBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	body, err := readCapped(r.Body, limit)
 	if isBodyTooLarge(err) {
@@ -76,7 +76,9 @@ func readIngressBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byt
 		return nil, false
 	}
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "read body failed"})
+		// A message that could not be read whole: message integrity.
+		exchangeOf(r.Context()).refusingFor(RefusalIntegrity, reasonBodyUnread)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": string(reasonBodyUnread)})
 		return nil, false
 	}
 	return body, true
@@ -198,10 +200,10 @@ func isFHIROperation(w http.ResponseWriter) bool {
 // markDelivered is b, an error answer this gateway built (writeRefusal), with
 // the marks that state delivered by structure, decided by the body's own
 // shape, every member it had kept and its status unchanged:
-//   - an OperationOutcome (a FHIR operation route's refusal) gains, on its
-//     first issue, details: a CodeableConcept whose one coding has system
-//     deliveredSystem and code delivered; its other issues (a validator's
-//     echoed issues) are kept;
+//   - an OperationOutcome (a FHIR route's refusal)
+//     gains, on its first issue's details, a coding with system
+//     deliveredSystem and code delivered, after the refusal's own mark
+//     (markRefusal); its other issues (a validator's echoed issues) are kept;
 //   - any other JSON object (the {"error"} body every other route answers)
 //     gains the RFC 9457 problem details members after its own: type
 //     (deliveredSystem + "/" + delivered), title (deliveredTitles), status,
@@ -230,10 +232,26 @@ func markDelivered(b []byte, status int, delivered deliveredMaybe) (marked []byt
 			return nil, false
 		}
 		first, ok := issues[0].(map[string]any)
-		if _, has := first["details"]; !ok || has {
+		if !ok {
 			return nil, false
 		}
-		first["details"] = map[string]any{"coding": []any{map[string]any{"system": deliveredSystem, "code": string(delivered)}}}
+		coding := map[string]any{"system": deliveredSystem, "code": string(delivered)}
+		switch details := first["details"].(type) {
+		case nil:
+			first["details"] = map[string]any{"coding": []any{coding}}
+		case map[string]any:
+			// The refusal's own mark (markRefusal) is there first: delivery's
+			// coding goes after it, once.
+			codings, _ := details["coding"].([]any)
+			for _, c := range codings {
+				if m, _ := c.(map[string]any); m != nil && m["system"] == deliveredSystem {
+					return nil, false
+				}
+			}
+			details["coding"] = append(codings, coding)
+		default:
+			return nil, false
+		}
 		out, err := json.Marshal(doc)
 		if err != nil {
 			return nil, false
@@ -283,7 +301,7 @@ func attestAnswerRefused(w http.ResponseWriter, rule, reason string) {
 // a fidelity refusal only with its stage, so without one it would read as
 // other.
 var answerRefusalRules = map[string]string{
-	errResponseTooLarge:               RefusalRouting,
+	errResponseTooLarge:               answerSizeRule,
 	errAnswerTokenUnverified:          RefusalAuthority,
 	errAnswerNoToken:                  RefusalAuthority,
 	errAnswerDenied:                   RefusalAuthority,

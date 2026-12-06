@@ -60,6 +60,10 @@ func (paWorkstream) answer(leg string) answerHandler {
 		return (*Gateway).handlePASSignalInbound
 	case "pas-subscription-notify":
 		return (*Gateway).handlePASNotifyInbound
+	case "dtr-valueset-expand":
+		return dtrCarriedInbound(legDTRValueSetExpandInbound)
+	case "dtr-questionnaire-error-log":
+		return dtrCarriedInbound(legDTRQuestionnaireErrorLogInbound)
 	}
 	return nil
 }

@@ -195,10 +195,15 @@ func (g *Gateway) ingressCRDSubjectPCIContext(ctx context.Context, body []byte) 
 		Prefetch map[string]json.RawMessage `json:"prefetch"`
 	}
 	if err := decodeContent(body, &req, &core, func() bool { return g.guard(ctx, KindContent, RuleRequestShape, body) }); err != nil {
-		return "", http.StatusBadRequest, "parse cds request failed"
+		if rule := contentReadRule(body, &core, err); rule != "" {
+			exchangeOf(ctx).refusingFor(rule, reasonCRDRequestUnreadable)
+		}
+		return "", http.StatusBadRequest, string(reasonCRDRequestUnreadable)
 	}
 	if req.Context.PatientID == "" {
-		return "", http.StatusBadRequest, "missing context.patientId"
+		// No subject to bind the request to.
+		exchangeOf(ctx).refusingFor(RefusalAuthority, reasonCRDNoPatientID)
+		return "", http.StatusBadRequest, string(reasonCRDNoPatientID)
 	}
 	member, conforms, noPatient := crdContextPatientID(req.Context.PatientID)
 	if noPatient {
@@ -732,8 +737,15 @@ func (g *Gateway) ingressEnsureSelfContainedContext(ctx context.Context, leg str
 			// The fill fence refuses at every level: SHN never inserts
 			// another patient's record. So does failing to obtain the
 			// coverage, which the request is routed by. Any other failure to
-			// fill refuses at strict; below strict that key is left out.
-			if msg == fillFencedBinary || msg == fillFencedOtherPatient || key == "coverage" || unfilled(true) {
+			// fill refuses at strict; below strict that key is left out. A
+			// fenced record is recorded by what it is: one read to be inserted
+			// (fill) is the fidelity of this gateway's edit; the coverage read
+			// only to route by is its system's own failure (recordAnotherPatients).
+			if isFillFenced(msg) {
+				recordAnotherPatients(ctx, fill)
+				return out, status, msg
+			}
+			if key == "coverage" || unfilled(true) {
 				return out, status, msg
 			}
 			continue
@@ -744,6 +756,9 @@ func (g *Gateway) ingressEnsureSelfContainedContext(ctx context.Context, leg str
 			// request is routed by the routing read, as without the opt-in.
 			value, outcome, status, msg, _ = g.obtainRoutingCoverage(ctx, sorID, obtainFence, g.coveragePrefetchRecorder(leg))
 			if status != 0 {
+				if isFillFenced(msg) {
+					recordAnotherPatients(ctx, false) // read only to route by
+				}
 				return out, status, msg
 			}
 			if value != nil {
@@ -774,6 +789,9 @@ func (g *Gateway) ingressEnsureSelfContainedContext(ctx context.Context, leg str
 			if string(value) == "null" {
 				value, outcome, status, msg, _ = g.obtainRoutingCoverage(ctx, sorID, obtainFence, g.coveragePrefetchRecorder(leg))
 				if status != 0 {
+					if isFillFenced(msg) {
+						recordAnotherPatients(ctx, false) // read only to route by; the value carried stays null
+					}
 					return out, status, msg
 				}
 				if value == nil {
@@ -1006,9 +1024,14 @@ func (g *Gateway) coverageFromFHIRServer(ctx context.Context, routing *fhirServe
 	default:
 		// Routing on another patient's coverage would send the request to
 		// that patient's payer: refused at every level.
-		// Only a Coverage that names another patient is another patient's;
-		// any other answer the check refuses (a patient it cannot identify
-		// among them) is one the read cannot use. A Patient entry no
+		// Only a Coverage that names another patient is another patient's,
+		// as the fence marks it (CompartmentError.otherPatient): a reference
+		// to another Patient, or one whose own text and the entry it resolves
+		// to disagree where the text names another Patient or the entry is
+		// one (namesAnotherPatient); any other answer the check refuses (a
+		// patient it cannot identify among them, or a contradiction whose
+		// Patient signals are all the patient's own) is one the read cannot
+		// use. A Patient entry no
 		// Coverage's beneficiary names is neither carried nor fenced
 		// (fhirServerFencedValue).
 		fenced, ok := fhirServerFencedValue(value, fence)
@@ -1018,8 +1041,13 @@ func (g *Gateway) coverageFromFHIRServer(ctx context.Context, routing *fhirServe
 		}
 		if err := fence.check(fenced); err != nil {
 			var ce *CompartmentError
-			if errors.As(err, &ce) && ce.ResourceType == "Coverage" && ce.Reason == fenceAnotherPatientReference {
+			if errors.As(err, &ce) && ce.ResourceType == "Coverage" && ce.otherPatient {
+				// The read is the gateway's own, and what it reads is carried
+				// once routed (E-07, carryFHIRServerCoverage): another
+				// patient's Coverage here is the fidelity of that edit,
+				// refused at its build, whichever check meets it first.
 				status, msg = http.StatusBadGateway, fhirServerOtherPatient
+				recordAnotherPatients(ctx, true)
 			} else {
 				status, msg = fhirServerRefused, fhirServerNotSearchset
 			}

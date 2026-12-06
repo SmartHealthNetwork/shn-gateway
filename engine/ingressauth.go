@@ -197,8 +197,12 @@ func newIngressAuthServer(baseURL string, clients map[string]IngressClientRegist
 func (s *ingressAuthServer) tokenURL() string { return s.baseURL + ingressTokenPath }
 
 // oauthErr writes a generic OAuth2 error — never an internal jwt/crypto detail.
-// RFC 6749: token-error responses MUST carry Cache-Control: no-store.
-func oauthErr(w http.ResponseWriter, status int, code, desc string) {
+// RFC 6749: token-error responses MUST carry Cache-Control: no-store. Its
+// body is RFC 6749's; it is marked the network's by RefusalHeader alone,
+// with the mark its site names (RefusalMarks): the token endpoint keeps no
+// exchange record to settle one from.
+func oauthErr(w http.ResponseWriter, status int, mark, code, desc string) {
+	w.Header().Set(RefusalHeader, mark)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
@@ -218,30 +222,30 @@ func oauthErr(w http.ResponseWriter, status int, code, desc string) {
 // helper).
 func oauthUnavailable(w http.ResponseWriter, desc string) {
 	w.Header().Set("Cache-Control", "no-store")
-	oauthErr(w, http.StatusServiceUnavailable, "server_error", desc)
+	oauthErr(w, http.StatusServiceUnavailable, RefusalMarkFault, "server_error", desc)
 }
 
 func (s *ingressAuthServer) handleToken(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		oauthErr(w, http.StatusMethodNotAllowed, "invalid_request", "POST required")
+		oauthErr(w, http.StatusMethodNotAllowed, RefusalIntegrity, "invalid_request", "POST required")
 		return
 	}
 	// Before the form: ParseForm reads a body only under a form Content-Type.
 	if contentcoding.Unsupported(r) {
 		contentcoding.Advertise(w.Header())
-		oauthErr(w, http.StatusUnsupportedMediaType, "invalid_request", errUnsupportedCoding)
+		oauthErr(w, http.StatusUnsupportedMediaType, RefusalIntegrity, "invalid_request", errUnsupportedCoding)
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		oauthErr(w, http.StatusBadRequest, "invalid_request", "bad form")
+		oauthErr(w, http.StatusBadRequest, RefusalAuthentication, "invalid_request", "bad form")
 		return
 	}
 	if r.FormValue("grant_type") != "client_credentials" {
-		oauthErr(w, http.StatusBadRequest, "unsupported_grant_type", "want client_credentials")
+		oauthErr(w, http.StatusBadRequest, RefusalAuthentication, "unsupported_grant_type", "want client_credentials")
 		return
 	}
 	if r.FormValue("client_assertion_type") != assertionType {
-		oauthErr(w, http.StatusBadRequest, "invalid_request", "bad client_assertion_type")
+		oauthErr(w, http.StatusBadRequest, RefusalAuthentication, "invalid_request", "bad client_assertion_type")
 		return
 	}
 	assertion := r.FormValue("client_assertion")
@@ -249,14 +253,14 @@ func (s *ingressAuthServer) handleToken(w http.ResponseWriter, r *http.Request) 
 	// Peek the issuer (unverified) to select the registered key + alg.
 	var unv jwt.MapClaims
 	if _, _, err := jwt.NewParser().ParseUnverified(assertion, &unv); err != nil {
-		oauthErr(w, http.StatusUnauthorized, "invalid_client", "unparseable assertion")
+		oauthErr(w, http.StatusUnauthorized, RefusalAuthentication, "invalid_client", "unparseable assertion")
 		return
 	}
 	clientID, _ := unv["iss"].(string)
 	reg, ok := s.clients[clientID]
 	pub := s.pubKeys[clientID]
 	if !ok || pub == nil {
-		oauthErr(w, http.StatusUnauthorized, "invalid_client", "unknown client")
+		oauthErr(w, http.StatusUnauthorized, RefusalAuthentication, "invalid_client", "unknown client")
 		return
 	}
 
@@ -268,11 +272,11 @@ func (s *ingressAuthServer) handleToken(w http.ResponseWriter, r *http.Request) 
 		jwt.WithTimeFunc(s.now),
 	).ParseWithClaims(assertion, claims, func(*jwt.Token) (any, error) { return pub, nil })
 	if err != nil {
-		oauthErr(w, http.StatusUnauthorized, "invalid_client", "assertion verification failed")
+		oauthErr(w, http.StatusUnauthorized, RefusalAuthentication, "invalid_client", "assertion verification failed")
 		return
 	}
 	if sub, _ := claims["sub"].(string); sub != clientID {
-		oauthErr(w, http.StatusUnauthorized, "invalid_client", "iss != sub")
+		oauthErr(w, http.StatusUnauthorized, RefusalAuthentication, "invalid_client", "iss != sub")
 		return
 	}
 	// Cap assertion lifetime: exp must not be more than maxAssertionLifetime past now
@@ -280,7 +284,7 @@ func (s *ingressAuthServer) handleToken(w http.ResponseWriter, r *http.Request) 
 	// present and non-nil after a successful parse.
 	expTime, err := claims.GetExpirationTime()
 	if err != nil || expTime == nil || expTime.Time.After(s.now().Add(maxAssertionLifetime)) {
-		oauthErr(w, http.StatusUnauthorized, "invalid_client", "assertion lifetime too long")
+		oauthErr(w, http.StatusUnauthorized, RefusalAuthentication, "invalid_client", "assertion lifetime too long")
 		return
 	}
 	jtiVal, _ := claims["jti"].(string)
@@ -290,14 +294,14 @@ func (s *ingressAuthServer) handleToken(w http.ResponseWriter, r *http.Request) 
 	// replay==true ⇒ reject.
 	now := s.now()
 	if jtiVal == "" {
-		oauthErr(w, http.StatusUnauthorized, "invalid_client", "missing or replayed jti")
+		oauthErr(w, http.StatusUnauthorized, RefusalAuthentication, "invalid_client", "missing or replayed jti")
 		return
 	}
 	if len(jtiVal) > MaxReplayKeyBytes {
 		// Refused as a bad credential, BEFORE the record is consulted: an oversized jti is
 		// the client's own field, and letting it reach the store would turn it into a 503
 		// (and a counted store error) on a perfectly healthy database.
-		oauthErr(w, http.StatusUnauthorized, "invalid_client", "invalid jti")
+		oauthErr(w, http.StatusUnauthorized, RefusalAuthentication, "invalid_client", "invalid jti")
 		return
 	}
 	// ORDER IS LOAD-BEARING: EVERYTHING that can refuse this request runs before the
@@ -334,7 +338,7 @@ func (s *ingressAuthServer) handleToken(w http.ResponseWriter, r *http.Request) 
 	if !granted {
 		// A bad request, not a spent credential: the client fixes the scope and retries
 		// with the assertion it already holds.
-		oauthErr(w, http.StatusBadRequest, "invalid_scope", "scope not allowed")
+		oauthErr(w, http.StatusBadRequest, RefusalAuthority, "invalid_scope", "scope not allowed")
 		return
 	}
 	bearer, serr := signBearer(kid, key, clientID, scope, s.baseURL, now)
@@ -366,7 +370,7 @@ func (s *ingressAuthServer) handleToken(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if replayed {
-		oauthErr(w, http.StatusUnauthorized, "invalid_client", "missing or replayed jti")
+		oauthErr(w, http.StatusUnauthorized, RefusalReplay, "invalid_client", "missing or replayed jti")
 		return
 	}
 	// RFC 6749: successful token responses MUST carry Cache-Control: no-store.

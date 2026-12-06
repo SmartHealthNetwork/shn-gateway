@@ -57,15 +57,17 @@ func TestAnswerHeaderMintMarginHoldsTheTokens(t *testing.T) {
 // sealed without them before its token is minted: it is delivered, authorized
 // once, and only the headers it framed are recorded as over-answer-limit (a
 // DTR answer's address headers among them). One with room carries them, also
-// authorized once.
+// authorized once. Either way the edits made on it are framed for a requester
+// that reads them: an edit's disclosure never makes room for an answer.
 func TestAnAnswerNearTheLimitIsAuthorizedOnce(t *testing.T) {
 	g, authz, _, _ := involvedGateway(t, false)
-	pub, _, err := box.GenerateKey(rand.Reader)
+	pub, priv, err := box.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
+	edits := []relay.EditID{"E-10"}
 	reg := shnsdk.NewRegistry()
-	reg.Set("provider-gw", shnsdk.RegistryEntry{ID: "provider-gw", Role: "provider", EncPub: pub, MessageFrames: []string{shnsdk.MessageFrameV1}})
+	reg.Set("provider-gw", shnsdk.RegistryEntry{ID: "provider-gw", Role: "provider", EncPub: pub, MessageFrames: []string{shnsdk.MessageFrameV1}, RequestFrames: []string{shnsdk.RequestFrameV1, shnsdk.RequestFrameV1Hdr}})
 	g.cfg.Reg = reg
 	answer := statedAnswer{status: http.StatusOK, headers: map[string]string{
 		shnsdk.FrameHeaderETag: `"v1"`, shnsdk.FrameHeaderRetryAfter: "30",
@@ -81,7 +83,7 @@ func TestAnAnswerNearTheLimitIsAuthorizedOnce(t *testing.T) {
 	// headers, before any token: what the margin is checked against.
 	sealedWithHeaders := func(n int) int {
 		x := &exchangeRecorder{}
-		frame := g.successFrame(context.WithValue(context.Background(), exchangeRecorderKey{}, x), "provider-gw", answer, "application/fhir+json", "")
+		frame := g.successFrame(context.WithValue(context.Background(), exchangeRecorderKey{}, x), "provider-gw", answer, "application/fhir+json", "", edits)
 		b, _, err := frame(make([]byte, n), true)
 		if err != nil {
 			t.Fatal(err)
@@ -118,7 +120,7 @@ func TestAnAnswerNearTheLimitIsAuthorizedOnce(t *testing.T) {
 			x := &exchangeRecorder{}
 			r := httptest.NewRequest(http.MethodPost, "/inbound", nil).WithContext(context.WithValue(context.Background(), exchangeRecorderKey{}, x))
 			p := relayedResponse(make([]byte, c.size))
-			frame := g.successFrame(r.Context(), "provider-gw", answer, "application/fhir+json", "")
+			frame := g.successFrame(r.Context(), "provider-gw", answer, "application/fhir+json", "", edits)
 			out, status, msg := g.buildResponseLeg(r, "payer", "pas-submit", "pas-claim", "corr-1", p, answerKey("pas-claim", relay.OutcomeAnswered), frame, heldPCI(t, "MBR-COVERED"), "provider-gw", "")
 			if status != 0 || len(out) == 0 {
 				t.Fatalf("status %d %q", status, msg)
@@ -136,6 +138,21 @@ func TestAnAnswerNearTheLimitIsAuthorizedOnce(t *testing.T) {
 			}
 			if got := x.rec.AnswerHeadersNotCarried; strings.Join(got, ",") != strings.Join(want, ",") {
 				t.Fatalf("recorded %v, want %v", got, want)
+			}
+			env, err := shnsdk.DecodeEnvelope(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plain, err := shnsdk.Open(env, pub, priv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hdr, _, err := shnsdk.DecodeHTTPFrame(plain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := hdr.Headers[shnsdk.FrameHeaderEdited]; got != "E-10" {
+				t.Fatalf("framed edited %q, want E-10 whether or not the answer's headers had room", got)
 			}
 		})
 	}
@@ -160,7 +177,7 @@ func TestAnAnswerItsTokenTakesOverIsRefusedAfterOneAuthorization(t *testing.T) {
 		before := len(authz.calls())
 		x := &exchangeRecorder{}
 		r := httptest.NewRequest(http.MethodPost, "/inbound", nil).WithContext(context.WithValue(context.Background(), exchangeRecorderKey{}, x))
-		frame := g.successFrame(r.Context(), "provider-gw", answer, "application/fhir+json", "")
+		frame := g.successFrame(r.Context(), "provider-gw", answer, "application/fhir+json", "", nil)
 		_, status, msg := g.buildResponseLeg(r, "payer", "pas-submit", "pas-claim", "corr-1", relayedResponse(make([]byte, n)), answerKey("pas-claim", relay.OutcomeAnswered), frame, heldPCI(t, "MBR-COVERED"), "provider-gw", "")
 		return status, msg, len(authz.calls()) - before
 	}

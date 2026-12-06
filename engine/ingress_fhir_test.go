@@ -180,11 +180,13 @@ func TestFHIRIngressRelaysEitherCounterpartRefusalAsSent(t *testing.T) {
 	}
 }
 
+// The CDS Hooks routes keep their own content type, application/json, and
+// their JSON error member, marked the network's by RefusalHeader alone.
 func TestNonFHIRIngressKeepsJSONErrors(t *testing.T) {
 	for _, handler := range []func(http.ResponseWriter, *http.Request){(&Gateway{}).handleCRDIngress, (&Gateway{}).handleCDSDiscovery} {
 		w := httptest.NewRecorder()
 		handler(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("{}")))
-		if w.Code != 401 || w.Header().Get("Content-Type") != "application/json" || !strings.Contains(w.Body.String(), `"error":`) {
+		if w.Code != 401 || w.Header().Get("Content-Type") != "application/json" || !strings.Contains(w.Body.String(), `"error":`) || w.Header().Get(RefusalHeader) == "" {
 			t.Fatalf("non-FHIR envelope changed: %d %s %s", w.Code, w.Header(), w.Body.String())
 		}
 	}

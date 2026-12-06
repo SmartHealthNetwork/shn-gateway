@@ -319,7 +319,7 @@ func answerSideAfter(t *testing.T, g *Gateway, ctx context.Context, bind func(*i
 		bind(c)
 	}
 	r := httptest.NewRequest(http.MethodPost, "/inbound", nil).WithContext(ctx)
-	frame := g.successFrame(ctx, "provider-gw", statedAnswer{status: http.StatusOK}, "application/fhir+json", "")
+	frame := g.successFrame(ctx, "provider-gw", statedAnswer{status: http.StatusOK}, "application/fhir+json", "", nil)
 	out, status, msg := g.buildResponseLeg(r, "payer-coverage", "pas-response", "pas-claim", "corr-1", relayedResponse([]byte(`{"resourceType":"Bundle"}`)),
 		answerKey("pas-claim", relay.OutcomeAnswered), frame, heldPCI(t, "MBR-COVERED"), "provider-gw", "")
 	if status != 0 || len(out) == 0 {
@@ -667,7 +667,7 @@ func answerAtTheLimit(t *testing.T, level ConformanceEnforcement) {
 		ctx := g.withInvolvedCollector(context.WithValue(context.Background(), exchangeRecorderKey{}, x), "pas-claim")
 		involvedCollectorFrom(ctx).settled()
 		r := httptest.NewRequest(http.MethodPost, "/inbound", nil).WithContext(ctx)
-		frame := g.successFrame(ctx, "provider-gw", statedAnswer{status: http.StatusOK}, "application/fhir+json", "")
+		frame := g.successFrame(ctx, "provider-gw", statedAnswer{status: http.StatusOK}, "application/fhir+json", "", nil)
 		out, status, _ := g.buildResponseLeg(r, "payer-coverage", "pas-response", "pas-claim", "corr-1", relayedResponse(make([]byte, n)),
 			answerKey("pas-claim", relay.OutcomeAnswered), frame, heldPCI(t, "MBR-COVERED"), "provider-gw", "")
 		return out, status

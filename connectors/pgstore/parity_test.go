@@ -136,7 +136,7 @@ func TestCDexParity_Pg(t *testing.T) {
 // (engine.DTRIssuerStore) that both backends must answer identically. The rows
 // that need the injected clock, the table or a second store are in
 // dtrissuer_test.go and the engine's own rows.
-func dtrIssuerParityChecks(t *testing.T, s engine.DTRIssuerStore) {
+func dtrIssuerParityChecks(t *testing.T, s engine.DTRIssuerURLStore) {
 	t.Helper()
 	k := engine.DTRIssuerKey{URL: "https://payer.example/fhir/Questionnaire/home-oxygen", Version: "1"}
 	a22 := engine.DTRIssuerRecord{Payer: "payer-a", Line: "2.2"}
@@ -196,6 +196,34 @@ func dtrIssuerParityChecks(t *testing.T, s engine.DTRIssuerStore) {
 	atBound := engine.DTRIssuerKey{URL: strings.Repeat("u", engine.MaxDTRCanonicalBytes)}
 	record(atBound, a22)
 	look(atBound, engine.DTRIssuerFound, a22)
+
+	// A url named with no version: across every version recorded for it,
+	// found while they name one payer (the latest record, of two recorded at
+	// once the greater version), conflicted once two payers or a conflicted
+	// record share it, none when nothing holds it.
+	lookURL := func(url string, want engine.DTRIssuerLookup, wantRec engine.DTRIssuerRecord) {
+		t.Helper()
+		rec, got, err := s.LookupDTRIssuerURL(url)
+		if err != nil || got != want || rec != wantRec {
+			t.Fatalf("LookupURL(%q) = %+v, %v, %v; want %+v, %v, nil", url, rec, got, err, wantRec, want)
+		}
+	}
+	vs := "https://payer.example/fhir/ValueSet/url-lookup"
+	lookURL(vs, engine.DTRIssuerNone, engine.DTRIssuerRecord{})
+	record(engine.DTRIssuerKey{URL: vs, Version: "1"}, a22)
+	lookURL(vs, engine.DTRIssuerFound, a22)
+	record(engine.DTRIssuerKey{URL: vs, Version: "2"}, a21)
+	lookURL(vs, engine.DTRIssuerFound, a21)
+	lookURL(vs+"/other", engine.DTRIssuerNone, engine.DTRIssuerRecord{})
+	record(engine.DTRIssuerKey{URL: vs, Version: "3"}, b22)
+	lookURL(vs, engine.DTRIssuerConflicted, engine.DTRIssuerRecord{})
+	// A canonical conflicted at its version conflicts its url.
+	lookURL(k.URL, engine.DTRIssuerConflicted, engine.DTRIssuerRecord{})
+	for name, bad := range map[string]string{"no url": "", "one byte too long": strings.Repeat("u", engine.MaxDTRCanonicalBytes+1)} {
+		if _, got, err := s.LookupDTRIssuerURL(bad); !errors.Is(err, engine.ErrDTRIssuerKey) || got != engine.DTRIssuerNone {
+			t.Errorf("%s: LookupURL = %v, %v, want none, ErrDTRIssuerKey", name, got, err)
+		}
+	}
 }
 
 func TestDTRIssuerParity_Mem(t *testing.T) { dtrIssuerParityChecks(t, engine.NewMemDTRIssuers()) }

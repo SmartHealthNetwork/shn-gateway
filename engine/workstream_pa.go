@@ -132,6 +132,11 @@ var paIngressRoutes = map[string]ingressHandler{
 	// The provider system's Subscription to the PAS topic at a payer's base
 	// (workstream_pa_pas_subscriber.go).
 	RoutePASSubscriptionBase: {"pas-subscription-ingress", func(g *Gateway) http.HandlerFunc { return g.handlePASSubscriptionBase }},
+	// A DTR client's ValueSet $expand and $log-questionnaire-errors report,
+	// at a payer's DTR base or the plain base
+	// (workstream_pa_dtr_terminology.go).
+	RouteDTRExpand:   {"dtr-expand-ingress", func(g *Gateway) http.HandlerFunc { return g.handleDTRExpandIngress }},
+	RouteDTRErrorLog: {"dtr-error-log-ingress", func(g *Gateway) http.HandlerFunc { return g.handleDTRErrorLogIngress }},
 }
 
 // paCatalog is the PA workstream's leg catalog, keyed by legType (= envelope
@@ -158,14 +163,19 @@ var (
 //
 // A leg that states its requester (StatesRequester) has the recipient's
 // gateway name the sender the network authenticated to its participant's own
-// system: the PAS legs, which a provider sends a payer, and the CDex legs
-// that reach a provider's system, which a payer sends.
+// system: the legs a provider sends a payer (CRD's order-select and
+// order-dispatch, eligibility, DTR's questionnaire requests, PAS, the
+// attachment submission and the PAS topic's subscribe leg) and the CDex legs
+// that reach a provider's system, which a payer sends. A notification
+// delivery states none, and neither does a patient's DTR. A leg added here
+// that reaches a participant's own system as a request states its requester
+// too (TestPALegs_EveryLegToAParticipantsSystemStatesItsRequester).
 var paLegs = map[string]legDetail{
-	"coverage-eligibility":    {Physics: paReadOnly, Contract: "", Seam: paSeamPayer},
-	"dtr-questionnaire-fetch": {Physics: paReadOnly, Contract: "pa.dtr", Seam: paSeamPayer},
+	"coverage-eligibility":    {Physics: paReadOnly, Contract: "", Seam: paSeamPayer, StatesRequester: true},
+	"dtr-questionnaire-fetch": {Physics: paReadOnly, Contract: "pa.dtr", Seam: paSeamPayer, StatesRequester: true},
 	"patient-dtr":             {Physics: paReadOnly, Contract: "", Seam: "phg-inbound"},
-	"crd-order-select":        {Physics: paReadOnly, Contract: "pa.crd", Seam: paSeamPayer},
-	"crd-order-dispatch":      {Physics: paReadOnly, Contract: "pa.crd", Seam: paSeamPayer},
+	"crd-order-select":        {Physics: paReadOnly, Contract: "pa.crd", Seam: paSeamPayer, StatesRequester: true},
+	"crd-order-dispatch":      {Physics: paReadOnly, Contract: "pa.crd", Seam: paSeamPayer, StatesRequester: true},
 	// The submit and the amended re-POST (F-B1) change the payer's record.
 	"pas-claim":        {Physics: paMutating, Contract: "pa.pas", Seam: paSeamPayer, StatesRequester: true},
 	"pas-claim-update": {Physics: paMutating, Contract: "pa.pas", Seam: paSeamPayer, StatesRequester: true},
@@ -177,7 +187,7 @@ var paLegs = map[string]legDetail{
 	// prior authorization. It is carried as sent whatever the two sides' PA
 	// lines: no declared contract line governs it until a second CDex line
 	// gives the network lines to route between.
-	"cdex-attachment-submit": {Physics: paMutating, Contract: "", Seam: paSeamPayer},
+	"cdex-attachment-submit": {Physics: paMutating, Contract: "", Seam: paSeamPayer, StatesRequester: true},
 	// A payer's CDex attachment-request Task asks the provider's own system to
 	// create a Task. It is carried whatever the two sides' PA lines, as the
 	// submission is.
@@ -232,6 +242,14 @@ var paLegs = map[string]legDetail{
 	// the sealed endpoint and headers and the payer's PAS base, as a signal
 	// leg's does.
 	"pas-subscription-notify": {Physics: paMutating, Contract: "", Seam: paSeamProvider, TakenWhenSet: settingProviderPASSubscription, Signal: true},
+	// A DTR client's ValueSet $expand, which reads the payer's terminology,
+	// and its $log-questionnaire-errors report, which the payer's system
+	// keeps: each delivered to the payer's own DTR base, as sent, at the
+	// pa.dtr line the carried selection picks, and naming no patient. A payer
+	// takes both unconditionally from the release that brings them; a system
+	// that serves neither answers for itself, and its answer is carried.
+	"dtr-valueset-expand":         {Physics: paReadOnly, Contract: "pa.dtr", Seam: paSeamPayer, StatesRequester: true},
+	"dtr-questionnaire-error-log": {Physics: paMutating, Contract: "pa.dtr", Seam: paSeamPayer, StatesRequester: true},
 }
 
 // paSeamPayer is the seam a payer's inbound PA request is judged at.
@@ -287,6 +305,16 @@ func (g *Gateway) paRoutes(role string) []mountedRoute {
 		route("POST /dtr/payer/{payer}/{rest...}", noCredential, g.ingressRoute(RouteDTR))
 		route("POST /dtr/fetch-server/{payer}/{line}/{tag}/Questionnaire/$next-question", noCredential, g.ingressRoute(RouteDTR))
 		route("POST /Questionnaire/$next-question", noCredential, g.ingressRoute(RouteDTR))
+		// A DTR client's ValueSet $expand and $log-questionnaire-errors
+		// report, at a payer's DTR base (more specific than the adaptive
+		// addresses' route above) and at the plain base, routed by the payer
+		// that issued what the call names
+		// (workstream_pa_dtr_terminology.go).
+		// The patterns are the handler's patternDTR*, which it dispatches on.
+		route("POST /dtr/payer/{payer}/ValueSet/$expand", noCredential, g.ingressRoute(RouteDTRExpand))
+		route("POST /ValueSet/$expand", noCredential, g.ingressRoute(RouteDTRExpand))
+		route("POST /dtr/payer/{payer}/Questionnaire/$log-questionnaire-errors", noCredential, g.ingressRoute(RouteDTRErrorLog))
+		route("POST /Questionnaire/$log-questionnaire-errors", noCredential, g.ingressRoute(RouteDTRErrorLog))
 		route("POST /Claim/$submit", noCredential, g.ingressRoute(RoutePAS))
 		route("POST /Claim/$inquire", noCredential, g.ingressRoute(RoutePASInquire))
 		// The same operations at each payer's base (pasroute.Prefix), on the

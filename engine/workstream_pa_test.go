@@ -12,22 +12,24 @@ import (
 
 func TestPACatalog_Ops(t *testing.T) {
 	want := map[string]string{
-		"coverage-eligibility":       "eligibility-inquiry",
-		"crd-order-select":           "crd-order-select",
-		"crd-order-dispatch":         "crd-order-dispatch",
-		"dtr-questionnaire-fetch":    "dtr-questionnaire-fetch",
-		"patient-dtr":                "patient-dtr-request",
-		"pas-claim":                  "pas-submit",
-		"pas-claim-update":           "pas-update-submit",
-		"pas-claim-inquire":          "pas-inquire",
-		"cdex-attachment-submit":     "cdex-attachment-submit",
-		"cdex-attachment-request":    "cdex-attachment-request",
-		"cdex-task-status":           "cdex-task-read",
-		"cdex-task-subscribe":        "cdex-task-subscribe",
-		"cdex-task-signal":           "cdex-task-signal",
-		"pas-subscription-subscribe": "pas-subscribe",
-		"pas-subscription-signal":    "pas-signal",
-		"pas-subscription-notify":    "pas-notify",
+		"coverage-eligibility":        "eligibility-inquiry",
+		"crd-order-select":            "crd-order-select",
+		"crd-order-dispatch":          "crd-order-dispatch",
+		"dtr-questionnaire-fetch":     "dtr-questionnaire-fetch",
+		"patient-dtr":                 "patient-dtr-request",
+		"pas-claim":                   "pas-submit",
+		"pas-claim-update":            "pas-update-submit",
+		"pas-claim-inquire":           "pas-inquire",
+		"cdex-attachment-submit":      "cdex-attachment-submit",
+		"cdex-attachment-request":     "cdex-attachment-request",
+		"cdex-task-status":            "cdex-task-read",
+		"cdex-task-subscribe":         "cdex-task-subscribe",
+		"cdex-task-signal":            "cdex-task-signal",
+		"pas-subscription-subscribe":  "pas-subscribe",
+		"pas-subscription-signal":     "pas-signal",
+		"pas-subscription-notify":     "pas-notify",
+		"dtr-valueset-expand":         "dtr-valueset-expand",
+		"dtr-questionnaire-error-log": "dtr-questionnaire-error-log",
 	}
 	if len(paCatalog) != len(want) {
 		t.Fatalf("paCatalog has %d entries, want %d", len(paCatalog), len(want))
@@ -139,22 +141,24 @@ func TestPACatalog_Pinned(t *testing.T) {
 	readOnly := LegPhysics{Kind: KindRequestResponse, Effect: EffectReadOnly, Timing: TimingSync, Locality: LocalitySubstrate}
 	mutating := LegPhysics{Kind: KindRequestResponse, Effect: EffectMutating, Timing: TimingSync, Locality: LocalitySubstrate}
 	want := map[string]legSpec{
-		"coverage-eligibility":       {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "eligibility-inquiry", RespOp: "eligibility-response", Scope: "eligibility-only", Physics: readOnly, Seam: "payer-native", WireName: "pa.coverage-eligibility", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, AnswerEnvelope: "fhir"},
-		"dtr-questionnaire-fetch":    {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "dtr-questionnaire-fetch", RespOp: "dtr-questionnaire", Scope: "questionnaire-only", Physics: readOnly, Contract: "pa.dtr", FrameOperations: []string{"questionnaire-package", "next-question"}, Seam: "payer-native", WireName: "pa.dtr-questionnaire-fetch", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, AnswerEnvelope: "fhir"},
-		"patient-dtr":                {ReqFrame: "provider-tpo", RespFrame: "patient-authorship", Op: "patient-dtr-request", RespOp: "patient-dtr-response", Scope: "patient-authorship-only", Physics: readOnly, Seam: "phg-inbound", WireName: "pa.patient-dtr", RecipientRoles: []string{"phg"}, RequesterRoles: []string{"provider"}, AnswerEnvelope: "json"},
-		"crd-order-select":           {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "crd-order-select", RespOp: "crd-cards", Scope: "crd-context", Physics: readOnly, Contract: "pa.crd", Seam: "payer-native", WireName: "pa.crd-order-select", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, AnswerEnvelope: "json"},
-		"crd-order-dispatch":         {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "crd-order-dispatch", RespOp: "crd-dispatch-cards", Scope: "crd-context", Physics: readOnly, Contract: "pa.crd", Seam: "payer-native", WireName: "pa.crd-order-dispatch", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, AnswerEnvelope: "json"},
-		"pas-claim":                  {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "pas-submit", RespOp: "pas-response", Scope: "pas-bundle", Physics: mutating, Contract: "pa.pas", Seam: "payer-native", WireName: "pa.pas-claim", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "fhir"},
-		"pas-claim-update":           {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "pas-update-submit", RespOp: "pas-update-response", Scope: "pas-update-bundle", Physics: mutating, Contract: "pa.pas", Seam: "payer-native", WireName: "pa.pas-claim-update", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "fhir"},
-		"pas-claim-inquire":          {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "pas-inquire", RespOp: "pas-inquire-response", Scope: "pas-inquire-bundle", Physics: readOnly, Contract: "pa.pas", Seam: "payer-native", WireName: "pa.pas-claim-inquire", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "fhir"},
-		"cdex-attachment-submit":     {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "cdex-attachment-submit", RespOp: "cdex-attachment-submit-response", Scope: "attachment-only", Physics: mutating, Seam: "payer-native", WireName: "pa.cdex-attachment-submit", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, AnswerEnvelope: "fhir"},
-		"cdex-attachment-request":    {ReqFrame: "payer-payment", RespFrame: "provider-disclosure", Op: "cdex-attachment-request", RespOp: "cdex-attachment-request-response", Scope: "attachment-request-only", Physics: mutating, Seam: "provider-native", WireName: "pa.cdex-attachment-request", RecipientRoles: []string{"provider"}, RequesterRoles: []string{"payer"}, StatesRequester: true, TakenWhenSet: settingProviderCDexTaskURL, AnswerEnvelope: "fhir"},
-		"cdex-task-status":           {ReqFrame: "payer-payment", RespFrame: "provider-disclosure", Op: "cdex-task-read", RespOp: "cdex-task-read-response", Scope: "task-status-only", Physics: readOnly, Seam: "provider-native", WireName: "pa.cdex-task-status", RecipientRoles: []string{"provider"}, RequesterRoles: []string{"payer"}, StatesRequester: true, TakenWhenSet: settingProviderCDexReadScope, ReadPath: true, AnswerEnvelope: "fhir", Subject: "from-answer"},
-		"cdex-task-subscribe":        {ReqFrame: "payer-payment", RespFrame: "provider-disclosure", Op: "cdex-task-subscribe", RespOp: "cdex-task-subscribe-response", Scope: "task-subscription", Physics: mutating, Seam: "provider-native", WireName: "pa.cdex-task-subscribe", RecipientRoles: []string{"provider"}, RequesterRoles: []string{"payer"}, StatesRequester: true, TakenWhenSet: settingProviderCDexSubscriptionScope, Subscribe: true, AnswerEnvelope: "fhir", Subject: "none"},
-		"cdex-task-signal":           {ReqFrame: "provider-disclosure", RespFrame: "payer-payment", Op: "cdex-task-signal", RespOp: "cdex-task-signal-response", Scope: "task-notification", Physics: mutating, Seam: "payer-native", WireName: "pa.cdex-task-signal", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, Signal: true, AnswerEnvelope: "fhir", Subject: "none"},
-		"pas-subscription-subscribe": {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "pas-subscribe", RespOp: "pas-subscribe-response", Scope: "pas-subscription", Physics: mutating, Seam: "payer-native", WireName: "pa.pas-subscription-subscribe", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, TakenWhenSet: settingPayerSubscriptionScope, Subscribe: true, AnswerEnvelope: "fhir", Subject: "none"},
-		"pas-subscription-signal":    {ReqFrame: "payer-coverage", RespFrame: "provider-tpo", Op: "pas-signal", RespOp: "pas-signal-response", Scope: "pas-notification", Physics: mutating, Seam: "provider-native", WireName: "pa.pas-subscription-signal", RecipientRoles: []string{"provider"}, RequesterRoles: []string{"payer"}, TakenWhenSet: settingProviderPASSubscription, Signal: true, AnswerEnvelope: "fhir", Subject: "none"},
-		"pas-subscription-notify":    {ReqFrame: "payer-coverage", RespFrame: "provider-tpo", Op: "pas-notify", RespOp: "pas-notify-response", Scope: "pas-notification-bundle", Physics: mutating, Seam: "provider-native", WireName: "pa.pas-subscription-notify", RecipientRoles: []string{"provider"}, RequesterRoles: []string{"payer"}, TakenWhenSet: settingProviderPASSubscription, Signal: true, AnswerEnvelope: "fhir"},
+		"coverage-eligibility":        {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "eligibility-inquiry", RespOp: "eligibility-response", Scope: "eligibility-only", Physics: readOnly, Seam: "payer-native", WireName: "pa.coverage-eligibility", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "fhir"},
+		"dtr-questionnaire-fetch":     {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "dtr-questionnaire-fetch", RespOp: "dtr-questionnaire", Scope: "questionnaire-only", Physics: readOnly, Contract: "pa.dtr", FrameOperations: []string{"questionnaire-package", "next-question"}, Seam: "payer-native", WireName: "pa.dtr-questionnaire-fetch", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "fhir"},
+		"patient-dtr":                 {ReqFrame: "provider-tpo", RespFrame: "patient-authorship", Op: "patient-dtr-request", RespOp: "patient-dtr-response", Scope: "patient-authorship-only", Physics: readOnly, Seam: "phg-inbound", WireName: "pa.patient-dtr", RecipientRoles: []string{"phg"}, RequesterRoles: []string{"provider"}, AnswerEnvelope: "json"},
+		"crd-order-select":            {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "crd-order-select", RespOp: "crd-cards", Scope: "crd-context", Physics: readOnly, Contract: "pa.crd", Seam: "payer-native", WireName: "pa.crd-order-select", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "json"},
+		"crd-order-dispatch":          {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "crd-order-dispatch", RespOp: "crd-dispatch-cards", Scope: "crd-context", Physics: readOnly, Contract: "pa.crd", Seam: "payer-native", WireName: "pa.crd-order-dispatch", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "json"},
+		"pas-claim":                   {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "pas-submit", RespOp: "pas-response", Scope: "pas-bundle", Physics: mutating, Contract: "pa.pas", Seam: "payer-native", WireName: "pa.pas-claim", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "fhir"},
+		"pas-claim-update":            {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "pas-update-submit", RespOp: "pas-update-response", Scope: "pas-update-bundle", Physics: mutating, Contract: "pa.pas", Seam: "payer-native", WireName: "pa.pas-claim-update", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "fhir"},
+		"pas-claim-inquire":           {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "pas-inquire", RespOp: "pas-inquire-response", Scope: "pas-inquire-bundle", Physics: readOnly, Contract: "pa.pas", Seam: "payer-native", WireName: "pa.pas-claim-inquire", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "fhir"},
+		"cdex-attachment-submit":      {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "cdex-attachment-submit", RespOp: "cdex-attachment-submit-response", Scope: "attachment-only", Physics: mutating, Seam: "payer-native", WireName: "pa.cdex-attachment-submit", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "fhir"},
+		"cdex-attachment-request":     {ReqFrame: "payer-payment", RespFrame: "provider-disclosure", Op: "cdex-attachment-request", RespOp: "cdex-attachment-request-response", Scope: "attachment-request-only", Physics: mutating, Seam: "provider-native", WireName: "pa.cdex-attachment-request", RecipientRoles: []string{"provider"}, RequesterRoles: []string{"payer"}, StatesRequester: true, TakenWhenSet: settingProviderCDexTaskURL, AnswerEnvelope: "fhir"},
+		"cdex-task-status":            {ReqFrame: "payer-payment", RespFrame: "provider-disclosure", Op: "cdex-task-read", RespOp: "cdex-task-read-response", Scope: "task-status-only", Physics: readOnly, Seam: "provider-native", WireName: "pa.cdex-task-status", RecipientRoles: []string{"provider"}, RequesterRoles: []string{"payer"}, StatesRequester: true, TakenWhenSet: settingProviderCDexReadScope, ReadPath: true, AnswerEnvelope: "fhir", Subject: "from-answer"},
+		"cdex-task-subscribe":         {ReqFrame: "payer-payment", RespFrame: "provider-disclosure", Op: "cdex-task-subscribe", RespOp: "cdex-task-subscribe-response", Scope: "task-subscription", Physics: mutating, Seam: "provider-native", WireName: "pa.cdex-task-subscribe", RecipientRoles: []string{"provider"}, RequesterRoles: []string{"payer"}, StatesRequester: true, TakenWhenSet: settingProviderCDexSubscriptionScope, Subscribe: true, AnswerEnvelope: "fhir", Subject: "none"},
+		"cdex-task-signal":            {ReqFrame: "provider-disclosure", RespFrame: "payer-payment", Op: "cdex-task-signal", RespOp: "cdex-task-signal-response", Scope: "task-notification", Physics: mutating, Seam: "payer-native", WireName: "pa.cdex-task-signal", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, Signal: true, AnswerEnvelope: "fhir", Subject: "none"},
+		"pas-subscription-subscribe":  {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "pas-subscribe", RespOp: "pas-subscribe-response", Scope: "pas-subscription", Physics: mutating, Seam: "payer-native", WireName: "pa.pas-subscription-subscribe", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, TakenWhenSet: settingPayerSubscriptionScope, Subscribe: true, AnswerEnvelope: "fhir", Subject: "none"},
+		"pas-subscription-signal":     {ReqFrame: "payer-coverage", RespFrame: "provider-tpo", Op: "pas-signal", RespOp: "pas-signal-response", Scope: "pas-notification", Physics: mutating, Seam: "provider-native", WireName: "pa.pas-subscription-signal", RecipientRoles: []string{"provider"}, RequesterRoles: []string{"payer"}, TakenWhenSet: settingProviderPASSubscription, Signal: true, AnswerEnvelope: "fhir", Subject: "none"},
+		"pas-subscription-notify":     {ReqFrame: "payer-coverage", RespFrame: "provider-tpo", Op: "pas-notify", RespOp: "pas-notify-response", Scope: "pas-notification-bundle", Physics: mutating, Seam: "provider-native", WireName: "pa.pas-subscription-notify", RecipientRoles: []string{"provider"}, RequesterRoles: []string{"payer"}, TakenWhenSet: settingProviderPASSubscription, Signal: true, AnswerEnvelope: "fhir"},
+		"dtr-valueset-expand":         {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "dtr-valueset-expand", RespOp: "dtr-valueset-expansion", Scope: "terminology-only", Physics: readOnly, Contract: "pa.dtr", Seam: "payer-native", WireName: "pa.dtr-valueset-expand", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "fhir", Subject: "none"},
+		"dtr-questionnaire-error-log": {ReqFrame: "provider-tpo", RespFrame: "payer-coverage", Op: "dtr-questionnaire-error-log", RespOp: "dtr-questionnaire-error-logged", Scope: "questionnaire-error-report", Physics: mutating, Contract: "pa.dtr", Seam: "payer-native", WireName: "pa.dtr-questionnaire-error-log", RecipientRoles: []string{"payer"}, RequesterRoles: []string{"provider"}, StatesRequester: true, AnswerEnvelope: "fhir", Subject: "none"},
 	}
 	if !reflect.DeepEqual(paCatalog, want) {
 		for tx := range want {
@@ -208,9 +212,10 @@ func TestAnsweredLegs_AttachmentRequestNotDeclared(t *testing.T) {
 	}
 	before := map[string][]string{
 		// From v1.13.0 a payer also takes a provider's CDex Task
-		// notification, unconditionally.
+		// notification, unconditionally, and from v1.19.0 a DTR client's
+		// $expand and error report.
 		"payer": {"cdex-attachment-submit", "cdex-task-signal", "coverage-eligibility", "crd-order-dispatch", "crd-order-select",
-			"dtr-questionnaire-fetch", "pas-claim", "pas-claim-inquire", "pas-claim-update"},
+			"dtr-questionnaire-error-log", "dtr-questionnaire-fetch", "dtr-valueset-expand", "pas-claim", "pas-claim-inquire", "pas-claim-update"},
 		"provider": {},
 		"facility": {"federated-query"},
 		"phg":      {"patient-dtr"},

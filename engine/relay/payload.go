@@ -187,6 +187,12 @@ const (
 	// (subscriptionLocation). A header edit (HeaderEdited): no byte of the
 	// body changes.
 	EditSubscriptionLocationRekey EditID = "E-23"
+	// EditAnswerLocationRemove removes, from a participant's 2xx answer on a
+	// prior-authorization leg that its gateway relays into the network, the
+	// Location its system answered with: an address into that system, which
+	// the requester cannot reach through the network. A header removal
+	// (HeaderRemoved): no byte of the body changes, so its ETag is kept.
+	EditAnswerLocationRemove EditID = "E-24"
 	// EditCDexTaskNotificationAddressRekey re-keys, on a provider's CDex Task
 	// notification the payer's gateway delivers to its own system's
 	// notification endpoint, each absolute address into the provider's FHIR
@@ -216,7 +222,8 @@ const (
 )
 
 var editIDs = []EditID{EditCDSCallbackStrip, EditCDSPrefetchObtain, EditDTRCoverageObtain, EditDTRPatientObtain, EditEvidenceSubjectRekey, EditCDSCoverageCarry, EditDTRAnswerLineNames, EditRegisteredTransform, EditPASPendReturnRekey, EditCDexTaskReturnRekey, EditDTRAdaptiveAddressRekey, EditDTRAdaptiveAddressRestore, EditFacilityReportSubjectRekey, EditCDexTaskLocationRekey,
-	EditCDexTaskNotificationAddressRekey, EditSubscriptionHeaderSeal, EditSubscriptionEndpointRekey, EditSubscriptionEndpointRestore, EditSubscriptionURLSearchRekey, EditPASNotifiedReturnRekey, EditSubscriptionLocationRekey}
+	EditCDexTaskNotificationAddressRekey, EditSubscriptionHeaderSeal, EditSubscriptionEndpointRekey, EditSubscriptionEndpointRestore, EditSubscriptionURLSearchRekey, EditPASNotifiedReturnRekey, EditSubscriptionLocationRekey,
+	EditAnswerLocationRemove}
 
 // transformEdits are the registered edits made by Transformed, never by
 // ApplyChanges: whole-body rewrites of the gateway's own message, each kept
@@ -228,6 +235,13 @@ var transformEdits = []EditID{EditRegisteredTransform}
 // ApplyChanges: E-16 and E-23. A registry row of one is an EditKindSetHeader
 // row, and only theirs is (ValidateEdits).
 var headerEdits = []EditID{EditCDexTaskLocationRekey, EditSubscriptionLocationRekey}
+
+// headerRemovals are the registered edits that remove one header of the
+// answer a recipient's gateway relays into the network and change no byte of
+// its body, made only by HeaderRemoved, never by ApplyChanges: E-24. A
+// registry row of one is an EditKindRemoveHeader row, and only theirs is
+// (ValidateEdits).
+var headerRemovals = []EditID{EditAnswerLocationRemove}
 
 // queryEdits are the registered edits that rewrite one parameter of the query
 // of a request the gateway forwards to its own participant's system, and
@@ -475,6 +489,9 @@ func ApplyChanges(body Body, contentType string, changes ...Change) (Payload, er
 		if slices.Contains(headerEdits, c.Edit) {
 			return Payload{}, fmt.Errorf("%w: %s is made only by HeaderEdited", ErrInvalidEdit, c.Edit)
 		}
+		if slices.Contains(headerRemovals, c.Edit) {
+			return Payload{}, fmt.Errorf("%w: %s is made only by HeaderRemoved", ErrInvalidEdit, c.Edit)
+		}
 		if slices.Contains(queryEdits, c.Edit) {
 			return Payload{}, fmt.Errorf("%w: %s is made only by QueryEdited", ErrInvalidEdit, c.Edit)
 		}
@@ -696,6 +713,46 @@ func HeaderEdited(rows []Edit, src Payload, id EditID, header, value string, in 
 	edits := append(slices.Clone(src.c.edits), id)
 	return Payload{c: &sealed{b: src.c.b, own: OwnershipEdited, edits: edits, contentType: src.c.contentType,
 		signed: slices.Clone(src.c.signed), header: &editedHeader{name: row.Header, value: value}}}, nil
+}
+
+// HeaderRemoved returns src, its body unchanged, with the header id's row
+// names removed from the answer its system gave (a header removal,
+// EditKindRemoveHeader): the bytes are src's, and the edit is named on the
+// payload, so the answer's record names it. A removal changes no byte of the
+// body, so it changes no signed content and keeps the answer's ETag.
+//
+// rows is the gateway's registry of edits (ValidateEdits), from which id's
+// row is read and checked again. Refused: an id that is not registered, in
+// the closed set or in rows (ErrUnknownEdit); a row that is not a valid
+// header removal, a header other than the row's (compared
+// case-insensitively, as HTTP field names are), and src that is not a peer's
+// message relayed exactly or body-edited, that carries a header edit, a
+// query edit or a builder, or that already names id (ErrInvalidEdit): a
+// removal is made once, on a participant's own answer.
+func HeaderRemoved(rows []Edit, src Payload, id EditID, header string) (Payload, error) {
+	if !slices.Contains(editIDs, id) {
+		return Payload{}, fmt.Errorf("%w: %q", ErrUnknownEdit, id)
+	}
+	row, ok := editIn(rows, id)
+	if !ok {
+		return Payload{}, fmt.Errorf("%w: %s is not in the registry", ErrUnknownEdit, id)
+	}
+	if err := validateHeaderRemoval(row); err != nil {
+		return Payload{}, fmt.Errorf("%w: %v", ErrInvalidEdit, err)
+	}
+	switch {
+	case !strings.EqualFold(header, row.Header):
+		return Payload{}, fmt.Errorf("%w: %s removes %s, not %q", ErrInvalidEdit, id, row.Header, header)
+	case src.Ownership() != OwnershipRelayed && src.Ownership() != OwnershipEdited:
+		return Payload{}, fmt.Errorf("%w: %s is made only on a peer's message, relayed exactly or body-edited, not %s", ErrInvalidEdit, id, src.Ownership())
+	case src.c.header != nil || src.c.query != nil || src.c.builder != "":
+		return Payload{}, fmt.Errorf("%w: %s is made only on a peer's body, relayed exactly or with body edits alone", ErrInvalidEdit, id)
+	case slices.Contains(src.c.edits, id):
+		return Payload{}, fmt.Errorf("%w: %s is made once", ErrInvalidEdit, id)
+	}
+	edits := append(slices.Clone(src.c.edits), id)
+	return Payload{c: &sealed{b: src.c.b, own: OwnershipEdited, edits: edits, contentType: src.c.contentType,
+		signed: slices.Clone(src.c.signed), inputs: slices.Clone(src.c.inputs)}}, nil
 }
 
 // sameInputs reports whether in names exactly the inputs names declares.

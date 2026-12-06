@@ -193,6 +193,29 @@ func TestLevelCRDIngress_KeptPrefetchForAnotherPatientFolded(t *testing.T) {
 	}
 }
 
+// A kept prefetch value whose reference names another Patient
+// (https://ehr.example/fhir/Patient/other) but resolves, by a Bundle entry's
+// fullUrl, to a Practitioner is a reference whose type contradicts its
+// target: the content check patient.mixed, refused at strict, recorded and
+// carried exactly below it, as a plain reference to another patient is.
+func TestLevelCRDIngress_KeptPrefetchReferenceTypeContradiction(t *testing.T) {
+	ehr := "https://ehr.example/fhir"
+	value := `{"resourceType":"Bundle","type":"searchset","entry":[{"resource":{"resourceType":"Appointment","id":"a","status":"booked","participant":[` +
+		`{"actor":{"reference":"Patient/example"},"status":"accepted"},{"actor":{"reference":"` + ehr + `/Patient/other"},"status":"accepted"}]}},` +
+		`{"fullUrl":"` + ehr + `/Patient/other","resource":{"resourceType":"Practitioner","id":"dr"}}]}`
+	for _, level := range allLevels {
+		t.Run(level.String(), func(t *testing.T) {
+			env, rec, findings := levelIngressRow(t, newPrefetchSoR(), level, ehrRequest(supported+`,"serviceHistory":`+value))
+			wantLevelOutcome(t, level, env, rec, findings, RulePatientMixed, http.StatusForbidden, "prefetch serviceHistory refused: Appointment refused: reference type contradicts its target")
+			if !refusesAt(level, RulePatientMixed) {
+				if got, _ := valueOf(t, sentRequest(t, env), "prefetch", "serviceHistory"); got != value {
+					t.Fatalf("the EHR's value must be carried exactly, got %s", got)
+				}
+			}
+		})
+	}
+}
+
 func TestLevelCRDIngress_KeptBinaryPrefetch(t *testing.T) {
 	value := `{"resourceType":"Binary","id":"b1","contentType":"text/plain","data":"aGk="}`
 	for _, level := range allLevels {

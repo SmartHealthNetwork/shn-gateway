@@ -375,8 +375,12 @@ func TestPASPayerBase_ServesTheSmartConfiguration(t *testing.T) {
 		}
 	}
 	for _, base := range []string{"nobody", "provider"} {
-		if rec := get(pasroute.Prefix + base + "/.well-known/smart-configuration"); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), errPASBaseNoPayer) {
-			t.Fatalf("base %s: %d %s, want 404 naming no payer", base, rec.Code, rec.Body)
+		// A route that keeps no record keeps its body and content type: the
+		// network's mark is the header alone.
+		want, _ := json.Marshal(map[string]string{"error": errPASBaseNoPayer})
+		if rec := get(pasroute.Prefix + base + "/.well-known/smart-configuration"); rec.Code != http.StatusNotFound || strings.TrimSpace(rec.Body.String()) != string(want) ||
+			rec.Header().Get("Content-Type") != "application/json" || rec.Header().Get(RefusalHeader) != RefusalRouting {
+			t.Fatalf("base %s: %d %q marked %q %s, want 404 %s marked routing", base, rec.Code, rec.Header().Get("Content-Type"), rec.Header().Get(RefusalHeader), rec.Body, want)
 		}
 	}
 	env.originator.ingressAuth = nil

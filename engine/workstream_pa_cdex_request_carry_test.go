@@ -27,6 +27,7 @@ type providerTaskSystem struct {
 	mu        sync.Mutex
 	bodies    [][]byte
 	header    []http.Header
+	uris      []string
 	status    int
 	answer    []byte
 	locations []string
@@ -40,6 +41,7 @@ func newProviderTaskSystem(t *testing.T, status int, answer []byte) *providerTas
 		s.mu.Lock()
 		s.bodies = append(s.bodies, b)
 		s.header = append(s.header, r.Header.Clone())
+		s.uris = append(s.uris, r.RequestURI)
 		locations := slices.Clone(s.locations)
 		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/fhir+json")

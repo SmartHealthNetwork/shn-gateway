@@ -93,16 +93,16 @@ func zoneOwnership() map[Key]Rule {
 		{"pas-subscription-notify", rc, req, OutcomeCarried}:    {Allowed: own(R, E), Edits: []EditID{"E-22"}},
 		{"cdex-task-signal", rc, req, OutcomeCarried}:           {Allowed: own(R, E), Edits: []EditID{"E-17"}},
 
-		{"coverage-eligibility", rc, resp, OutcomeAnswered}:       {Allowed: own(A, R), Builders: b("sdk-eligibility")},
-		{"crd-order-dispatch", rc, resp, OutcomeAnswered}:         relayOnly,
-		{"crd-order-select", rc, resp, OutcomeAnswered}:           relayOnly,
-		{"dtr-questionnaire-fetch", rc, resp, OutcomeAnswered}:    relayOnly,
+		{"coverage-eligibility", rc, resp, OutcomeAnswered}:       {Allowed: own(A, R, E), Edits: []EditID{"E-24"}, Builders: b("sdk-eligibility")},
+		{"crd-order-dispatch", rc, resp, OutcomeAnswered}:         {Allowed: own(R, E), Edits: []EditID{"E-24"}},
+		{"crd-order-select", rc, resp, OutcomeAnswered}:           {Allowed: own(R, E), Edits: []EditID{"E-24"}},
+		{"dtr-questionnaire-fetch", rc, resp, OutcomeAnswered}:    {Allowed: own(R, E), Edits: []EditID{"E-24"}},
 		{"federated-query", rc, resp, OutcomeAnswered}:            {Allowed: own(A), Builders: b("cdex-fulfillment")},
 		{"patient-dtr", rc, resp, OutcomeAnswered}:                {Allowed: own(A), Builders: b("sdk-patient-dtr")},
-		{"pas-claim", rc, resp, OutcomeAnswered}:                  {Allowed: own(R)},
-		{"pas-claim-inquire", rc, resp, OutcomeAnswered}:          relayOnly,
-		{"pas-claim-update", rc, resp, OutcomeAnswered}:           {Allowed: own(R)},
-		{"cdex-attachment-submit", rc, resp, OutcomeAnswered}:     relayOnly,
+		{"pas-claim", rc, resp, OutcomeAnswered}:                  {Allowed: own(R, E), Edits: []EditID{"E-24"}},
+		{"pas-claim-inquire", rc, resp, OutcomeAnswered}:          {Allowed: own(R, E), Edits: []EditID{"E-24"}},
+		{"pas-claim-update", rc, resp, OutcomeAnswered}:           {Allowed: own(R, E), Edits: []EditID{"E-24"}},
+		{"cdex-attachment-submit", rc, resp, OutcomeAnswered}:     {Allowed: own(R, E), Edits: []EditID{"E-24"}},
 		{"cdex-attachment-request", rc, resp, OutcomeAnswered}:    relayOnly,
 		{"cdex-task-status", rc, resp, OutcomeAnswered}:           relayOnly,
 		{"cdex-task-subscribe", rc, resp, OutcomeAnswered}:        relayOnly,
@@ -133,8 +133,19 @@ func zoneOwnership() map[Key]Rule {
 		{"pas-subscription-notify", rc, resp, OutcomeUpstreamError}:    relayOnly,
 		{"pas-subscription-notify", rq, resp, OutcomeUpstreamError}:    relayOnly,
 	}
+	// A DTR client's $expand and error report: carried as the client
+	// sent it, and answered as the payer's system wrote it, apart from the
+	// Location the payer's gateway removes from its system's answer (E-24).
+	for _, leg := range []string{"dtr-questionnaire-error-log", "dtr-valueset-expand"} {
+		m[Key{leg, rq, req, OutcomeCarried}] = relayOnly
+		m[Key{leg, rc, req, OutcomeCarried}] = relayOnly
+		m[Key{leg, rc, resp, OutcomeAnswered}] = Rule{Allowed: own(R, E), Edits: []EditID{"E-24"}}
+		m[Key{leg, rq, resp, OutcomeAnswered}] = relayOnly
+		m[Key{leg, rc, resp, OutcomeUpstreamError}] = relayOnly
+		m[Key{leg, rq, resp, OutcomeUpstreamError}] = relayOnly
+	}
 	for _, leg := range []string{"cdex-attachment-request", "cdex-attachment-submit", "cdex-task-signal", "cdex-task-status", "cdex-task-subscribe", "coverage-eligibility", "crd-order-dispatch", "crd-order-select",
-		"dtr-questionnaire-fetch", "federated-query", "patient-dtr", "pas-claim", "pas-claim-inquire", "pas-claim-update", "pas-subscription-notify", "pas-subscription-signal", "pas-subscription-subscribe"} {
+		"dtr-questionnaire-error-log", "dtr-questionnaire-fetch", "dtr-valueset-expand", "federated-query", "patient-dtr", "pas-claim", "pas-claim-inquire", "pas-claim-update", "pas-subscription-notify", "pas-subscription-signal", "pas-subscription-subscribe"} {
 		m[Key{leg, rq, resp, OutcomeRefused}] = refusal
 		m[Key{leg, rc, resp, OutcomeRefused}] = refusal
 	}

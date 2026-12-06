@@ -122,10 +122,7 @@ func TestRequestLeg_AuthorizeFailureAnswersItsCause(t *testing.T) {
 				env.substrate.authorizeFaults = []func(*http.Request) (*http.Response, error){row.fault, row.fault}
 				rec := httptest.NewRecorder()
 				env.originator.ingressRoute(RouteCRD)(rec, env.crdIngressRequest(t))
-				var body struct {
-					Error string `json:"error"`
-				}
-				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != row.status || body.Error != row.msg {
+				if rec.Code != row.status || refusalText(t, rec) != row.msg {
 					t.Fatalf("answer %d %s, want %d %q", rec.Code, rec.Body.String(), row.status, row.msg)
 				}
 				if got := rec.Header().Values("Retry-After"); (row.retryAfter == "" && len(got) != 0) || (row.retryAfter != "" && (len(got) != 1 || got[0] != row.retryAfter)) {
@@ -140,6 +137,15 @@ func TestRequestLeg_AuthorizeFailureAnswersItsCause(t *testing.T) {
 				r := got.only(t)
 				if r.Outcome != ExchangeRefused || r.RefusedBy != row.by || r.Rule != row.rule || r.AuthorizeError != row.class {
 					t.Fatalf("record %s by %q rule %q class %q, want refused by %q on %q, class %q", r.Outcome, r.RefusedBy, r.Rule, r.AuthorizeError, row.by, row.rule, row.class)
+				}
+				// The wire mark follows the record. A Framework that could not
+				// be reached, limited this gateway or redirected it (class
+				// unreachable or redirect-refused) is pinned as authority here,
+				// as it is recorded: the network's own outage, not a judgment
+				// of the requester's authority, which a later gateway minor
+				// release records and marks unreachable, saying so.
+				if m := rec.Header().Values(RefusalHeader); len(m) != 1 || m[0] != row.rule {
+					t.Fatalf("marked %q, want %q", m, row.rule)
 				}
 			})
 		}
@@ -208,10 +214,7 @@ func TestRequestLeg_AnUnclassifiedAuthorizeFailureAnswersFailed(t *testing.T) {
 			env.payerReturns(LegResult{})
 			rec := httptest.NewRecorder()
 			env.originator.ingressRoute(RouteCRD)(rec, env.crdIngressRequest(t))
-			var body struct {
-				Error string `json:"error"`
-			}
-			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusBadGateway || body.Error != wantAuthzFailedPlain {
+			if rec.Code != http.StatusBadGateway || refusalText(t, rec) != wantAuthzFailedPlain {
 				t.Fatalf("answer %d %s, want 502 %q", rec.Code, rec.Body.String(), wantAuthzFailedPlain)
 			}
 			if n := env.routeHitCount(); n != 0 {

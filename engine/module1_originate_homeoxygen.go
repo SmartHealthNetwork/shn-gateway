@@ -218,6 +218,7 @@ func (g *Gateway) runCRDDispatch(w http.ResponseWriter, r *http.Request, member,
 	crdRespJSON := sent.Answer
 	answer, err := readOriginatedAnswer(crdRespJSON, orderJSON)
 	if err != nil {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": withCarriedLegs(r.Context(), "card parse failed")})
 		return dispatchResult{}, false
 	}
@@ -241,6 +242,7 @@ func (g *Gateway) runCRDDispatch(w http.ResponseWriter, r *http.Request, member,
 	// job is to advertise the HomeOxygen questionnaire; gate on NeedsDTR / a questionnaire
 	// being present.
 	if !cov.NeedsDTR() || len(cov.Questionnaires) == 0 {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": withCarriedLegs(r.Context(), "expected an advisory card advertising the HomeOxygen questionnaire")})
 		return dispatchResult{}, false
 	}
@@ -307,6 +309,7 @@ func (g *Gateway) runCRDDispatch(w http.ResponseWriter, r *http.Request, member,
 
 	questionnaireJSON, err := extractQuestionnaireFromPackage(packageJSON)
 	if err != nil {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "fetched questionnaire package has no Questionnaire")})
 		return dispatchResult{}, false
 	}
@@ -318,10 +321,12 @@ func (g *Gateway) runCRDDispatch(w http.ResponseWriter, r *http.Request, member,
 	// this fence; this order-dispatch prefix never did.
 	fetchedURL, err := shnsdk.ParseQuestionnaireURL(questionnaireJSON)
 	if err != nil {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "fetched questionnaire url parse failed")})
 		return dispatchResult{}, false
 	}
 	if fetchedURL != canonical {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "fetched questionnaire does not match advertised canonical")})
 		return dispatchResult{}, false
 	}
@@ -406,7 +411,8 @@ func (g *Gateway) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&req) // lenient like the sibling handlers
 	}
 	if strings.TrimSpace(req.Member) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), "member is required")})
+		exchangeOf(r.Context()).refusedFor(RefusalIntegrity, reasonScenarioNoMember)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), string(reasonScenarioNoMember))})
 		return
 	}
 	r = r.WithContext(withFindingContext(r.Context(), findingContext{
@@ -501,6 +507,7 @@ func (g *Gateway) originateDispatch(w http.ResponseWriter, r *http.Request, memb
 	// empty authorization number against the order would look like an authorization.
 	if decision.Decision == PASDecisionApproved {
 		if err := g.cfg.Store.StoreAuthNumber(res.orderRef, decision.Parsed.PreAuthRef); err != nil {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "holder write failed (auth number)")})
 			return
 		}

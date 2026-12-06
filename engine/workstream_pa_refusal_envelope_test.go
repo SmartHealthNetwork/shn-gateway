@@ -48,8 +48,8 @@ func legsByAnswerEnvelope(t *testing.T, envelope string) map[string]legSpec {
 func TestRefusalEnvelope_LegsSplitAsTheTaxonomySays(t *testing.T) {
 	keys := func(m map[string]legSpec) []string { return slices.Sorted(maps.Keys(m)) }
 	if got, want := keys(legsByAnswerEnvelope(t, legtaxonomy.AnswerEnvelopeFHIR)), []string{
-		"cdex-attachment-request", "cdex-attachment-submit", "cdex-task-signal", "cdex-task-status", "cdex-task-subscribe", "coverage-eligibility", "dtr-questionnaire-fetch",
-		"federated-query", "pas-claim", "pas-claim-inquire", "pas-claim-update", "pas-subscription-notify", "pas-subscription-signal", "pas-subscription-subscribe",
+		"cdex-attachment-request", "cdex-attachment-submit", "cdex-task-signal", "cdex-task-status", "cdex-task-subscribe", "coverage-eligibility", "dtr-questionnaire-error-log", "dtr-questionnaire-fetch",
+		"dtr-valueset-expand", "federated-query", "pas-claim", "pas-claim-inquire", "pas-claim-update", "pas-subscription-notify", "pas-subscription-signal", "pas-subscription-subscribe",
 	}; !slices.Equal(got, want) {
 		t.Fatalf("FHIR legs = %v, want %v", got, want)
 	}
@@ -332,6 +332,8 @@ var ingressRouteLegs = map[string][]string{
 	RoutePASSubscriptionBase: {"pas-subscription-subscribe"},
 	RoutePASNotify:           {"pas-subscription-signal", "pas-subscription-notify"},
 	RouteFederatedQuery:      {"federated-query"},
+	RouteDTRExpand:           {"dtr-valueset-expand"},
+	RouteDTRErrorLog:         {"dtr-questionnaire-error-log"},
 }
 
 // noIngressRouteYet are the legs with an answer envelope that no ingress

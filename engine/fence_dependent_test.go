@@ -186,6 +186,62 @@ func TestFHIRServerReadDropsAPatientNoBeneficiaryNames(t *testing.T) {
 			a := withPatientEntries(t, base, entry, parent(base))
 			return strings.Replace(a, beneficiaryOf(t, a, strangerMember), `"beneficiary" : { "reference" : "`+base+`/Patient/`+strangerMember+`" }`, 1)
 		}, http.StatusBadGateway, fhirServerOtherPatient},
+		// A beneficiary whose own text and the entry its fullUrl resolves to
+		// disagree, where the text names another patient or the entry is
+		// another patient, is another patient's coverage, as the fence marks
+		// it (namesAnotherPatient), never one the read cannot use.
+		"the beneficiary names a Practitioner whose entry is another patient": {func(t *testing.T, base string) string {
+			entry := `{"fullUrl":"` + base + `/Practitioner/dr","resource":{"resourceType":"Patient","id":"someone-else"},"search":{"mode":"include"}}`
+			a := withPatientEntries(t, base, entry, parent(base))
+			return strings.Replace(a, beneficiaryOf(t, a, strangerMember), `"beneficiary" : { "reference" : "`+base+`/Practitioner/dr" }`, 1)
+		}, http.StatusBadGateway, fhirServerOtherPatient},
+		"the beneficiary names another patient whose entry is the patient's own": {func(t *testing.T, base string) string {
+			entry := strings.Replace(beneficiary(base, strangerMember), `"fullUrl":"`+base+`/Patient/`+strangerMember+`"`, `"fullUrl":"`+base+`/Patient/someone-else"`, 1)
+			a := withPatientEntries(t, base, entry, parent(base))
+			return strings.Replace(a, beneficiaryOf(t, a, strangerMember), `"beneficiary" : { "reference" : "`+base+`/Patient/someone-else" }`, 1)
+		}, http.StatusBadGateway, fhirServerOtherPatient},
+		// A beneficiary whose signals disagree but each Patient signal is the
+		// patient's own names no other patient: the read cannot use it (412),
+		// never another patient's coverage.
+		"the beneficiary names a Practitioner whose entry is the patient's own": {func(t *testing.T, base string) string {
+			entry := strings.Replace(beneficiary(base, strangerMember), `"fullUrl":"`+base+`/Patient/`+strangerMember+`"`, `"fullUrl":"`+base+`/Practitioner/dr"`, 1)
+			a := withPatientEntries(t, base, entry, parent(base))
+			return strings.Replace(a, beneficiaryOf(t, a, strangerMember), `"beneficiary" : { "reference" : "`+base+`/Practitioner/dr" }`, 1)
+		}, fhirServerRefused, fhirServerNotSearchset},
+		// Not mark rows: the read takes only Coverage, Organization, Patient
+		// and OperationOutcome entries, and refuses an entry of any other
+		// type as not a Coverage searchset (412) before the fence reads it,
+		// so a beneficiary resolving to a Practitioner never reaches the
+		// fence's other-patient mark here, whatever its declared type or
+		// text names.
+		"an entry type the read does not take, refused before the fence: a beneficiary naming the patient resolves to a Practitioner": {func(t *testing.T, base string) string {
+			entry := `{"fullUrl":"` + base + `/Patient/` + strangerMember + `","resource":{"resourceType":"Practitioner","id":"` + strangerMember + `"},"search":{"mode":"include"}}`
+			a := withPatientEntries(t, base, entry, parent(base))
+			return strings.Replace(a, beneficiaryOf(t, a, strangerMember), `"beneficiary" : { "reference" : "`+base+`/Patient/`+strangerMember+`", "type" : "Patient" }`, 1)
+		}, fhirServerRefused, fhirServerNotSearchset},
+		"an entry type the read does not take, refused before the fence: a beneficiary declaring a Patient resolves to a Practitioner": {func(t *testing.T, base string) string {
+			entry := `{"fullUrl":"urn:uuid:44444444-4444-4444-4444-444444444444","resource":{"resourceType":"Practitioner","id":"dr"},"search":{"mode":"include"}}`
+			a := withPatientEntries(t, base, entry, parent(base))
+			return strings.Replace(a, beneficiaryOf(t, a, strangerMember), `"beneficiary" : { "reference" : "urn:uuid:44444444-4444-4444-4444-444444444444", "type" : "Patient" }`, 1)
+		}, fhirServerRefused, fhirServerNotSearchset},
+		// An Organization entry, which the read takes, reaches the fence: a
+		// beneficiary whose text names another patient is another patient's
+		// coverage (502); one whose only other signal is a declared Patient,
+		// its text the patient's own, names no other patient (412).
+		"the beneficiary names another patient whose entry is an Organization": {func(t *testing.T, base string) string {
+			entry := `{"fullUrl":"` + base + `/Patient/someone-else","resource":{"resourceType":"Organization","id":"org-x"},"search":{"mode":"include"}}`
+			a := withPatientEntries(t, base, entry, parent(base))
+			return strings.Replace(a, beneficiaryOf(t, a, strangerMember), `"beneficiary" : { "reference" : "`+base+`/Patient/someone-else" }`, 1)
+		}, http.StatusBadGateway, fhirServerOtherPatient},
+		"the beneficiary declares the patient a Patient, its entry an Organization": {func(t *testing.T, base string) string {
+			entry := `{"fullUrl":"` + base + `/Patient/` + strangerMember + `","resource":{"resourceType":"Organization","id":"org-x"},"search":{"mode":"include"}}`
+			a := withPatientEntries(t, base, entry, parent(base))
+			return strings.Replace(a, beneficiaryOf(t, a, strangerMember), `"beneficiary" : { "reference" : "`+base+`/Patient/`+strangerMember+`", "type" : "Patient" }`, 1)
+		}, fhirServerRefused, fhirServerNotSearchset},
+		"the beneficiary declares a RelatedPerson, its entry the patient's own": {func(t *testing.T, base string) string {
+			a := withPatientEntries(t, base, beneficiary(base, strangerMember), parent(base))
+			return strings.Replace(a, beneficiaryOf(t, a, strangerMember), `"beneficiary" : { "reference" : "`+base+`/Patient/`+strangerMember+`", "type" : "RelatedPerson" }`, 1)
+		}, fhirServerRefused, fhirServerNotSearchset},
 		// A fullUrl repeated across the answer is refused even when one of
 		// the two is an entry the check leaves out.
 		"a fullUrl repeated by a dropped Patient": {func(t *testing.T, base string) string {

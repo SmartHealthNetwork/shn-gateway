@@ -18,9 +18,14 @@ var (
 	// service names no FHIR resource, so no resource or wildcard scope
 	// permits it.
 	scopeCDSService = routeScope{reason: reasonScopeCDSService}
-	// scopeDTR: the questionnaire package and each $next-question, which read
-	// a payer's Questionnaire.
+	// scopeDTR: the questionnaire package, each $next-question and a
+	// $log-questionnaire-errors report, each about a payer's Questionnaire.
+	// The report takes a read scope though it writes to the payer's log, as
+	// the DTR IG grants it (system/questionnaire.rs).
 	scopeDTR = routeScope{resources: []string{"Questionnaire"}, need: taskRead, reason: reasonScopeDTR}
+	// scopeDTRExpand: a DTR client's ValueSet $expand at either base, which
+	// reads a payer's ValueSet.
+	scopeDTRExpand = routeScope{resources: []string{"ValueSet"}, need: taskRead, reason: reasonScopeDTRExpand}
 	// scopePASSubmit: Claim/$submit at either base, which creates a prior
 	// authorization request (an update or a cancel is submitted so too).
 	scopePASSubmit = routeScope{resources: []string{"Claim"}, need: taskCreate, reason: reasonScopePASSubmit}
@@ -53,6 +58,10 @@ var paScopedRoutes = []scopedPattern{
 	{"POST /dtr/payer/{payer}/{rest...}", scopeDTR},
 	{"POST /dtr/fetch-server/{payer}/{line}/{tag}/Questionnaire/$next-question", scopeDTR},
 	{"POST /Questionnaire/$next-question", scopeDTR},
+	{"POST /dtr/payer/{payer}/ValueSet/$expand", scopeDTRExpand},
+	{"POST /ValueSet/$expand", scopeDTRExpand},
+	{"POST /dtr/payer/{payer}/Questionnaire/$log-questionnaire-errors", scopeDTR},
+	{"POST /Questionnaire/$log-questionnaire-errors", scopeDTR},
 	{"POST /Claim/$submit", scopePASSubmit},
 	{"POST /Claim/$inquire", scopePASInquire},
 	{"POST /pas/payer/{payer}/Claim/$submit", scopePASSubmit},

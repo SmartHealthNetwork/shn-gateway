@@ -122,6 +122,10 @@ func TestPACatalog_Contracts(t *testing.T) {
 		"pas-subscription-subscribe": "",
 		"pas-subscription-signal":    "",
 		"pas-subscription-notify":    "",
+		// A DTR client's $expand and error report: carried at the pa.dtr
+		// line the carried selection picks, as the package fetch is.
+		"dtr-valueset-expand":         "pa.dtr",
+		"dtr-questionnaire-error-log": "pa.dtr",
 	}
 	if len(paCatalog) != len(want) {
 		t.Fatalf("catalog has %d legs, pin has %d — update BOTH", len(paCatalog), len(want))

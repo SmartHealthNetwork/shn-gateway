@@ -295,12 +295,22 @@ func TestInboundFrameSubscription_TheSignalLegsHeaders(t *testing.T) {
 		"a stated base on another leg":                 {"pas-claim", map[string]string{shnsdk.FrameHeaderStatedBase: "https://p.example/fhir"}},
 		"an interaction on the signal leg":             {legCDexTaskSignal, map[string]string{shnsdk.FrameHeaderSubscriptionRequest: "GET Subscription/s1"}},
 		"an If-Match on the signal leg":                {legCDexTaskSignal, map[string]string{shnsdk.FrameHeaderIfMatch: `W/"1"`}},
-		"a Prefer on the signal leg":                   {legCDexTaskSignal, map[string]string{shnsdk.FrameHeaderPrefer: "return=minimal"}},
-		"a Prefer on another leg":                      {"pas-claim", map[string]string{shnsdk.FrameHeaderPrefer: "return=minimal"}},
 		"a sealed endpoint on another leg":             {"pas-claim", map[string]string{shnsdk.FrameHeaderSubscriptionEndpoint: "e"}},
 	} {
 		if _, status, _ := inboundFrameSubscription(row.leg, frame(row.h)); status != http.StatusBadRequest {
 			t.Errorf("%s: %d, want 400", name, status)
+		}
+	}
+	// A Prefer on any other leg is the requester's preference, not a topic
+	// Subscription's: the Subscription headers read none, and the
+	// preferences read it (inboundFramePreferences).
+	for _, leg := range []string{legCDexTaskSignal, "pas-claim"} {
+		h := map[string]string{shnsdk.FrameHeaderPrefer: "handling=lenient"}
+		if f, status, _ := inboundFrameSubscription(leg, frame(h)); status != 0 || f.hasPrefer {
+			t.Errorf("%s: a Prefer read as a Subscription's (%+v, %d)", leg, f, status)
+		}
+		if p, _, status, _ := inboundFramePreferences(leg, frame(h)); status != 0 || !p.hasPrefer || p.prefer != "handling=lenient" {
+			t.Errorf("%s: a Prefer not read as the requester's preference (%+v, %d)", leg, p, status)
 		}
 	}
 	// The subscribe leg keeps its own headers.

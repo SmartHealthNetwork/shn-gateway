@@ -259,11 +259,17 @@ func TestAuthzAuditRefusal_RecordedOnlyFromTheStatedRule(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env, rec, r := authzRow(t, row.fault, row.fault)
-			if rec.Code != row.status || !strings.Contains(rec.Body.String(), row.msg) {
+			text := refusalText(t, rec)
+			if rec.Code != row.status || !strings.Contains(text, row.msg) {
 				t.Fatalf("answer %d %s, want %d %q", rec.Code, rec.Body.String(), row.status, row.msg)
 			}
-			if strings.Contains(rec.Body.String(), "audit") {
-				t.Fatalf("the caller's answer names the rule: %s", rec.Body.String())
+			// The rule is named by structure, the mark the record settles,
+			// never in the text.
+			if strings.Contains(text, "audit") {
+				t.Fatalf("the caller's text names the rule: %s", rec.Body.String())
+			}
+			if got := rec.Header().Get(RefusalHeader); got != row.rule {
+				t.Fatalf("answer marked %q, want the rule recorded, %s", got, row.rule)
 			}
 			if env.routeHitCount() != 0 {
 				t.Fatal("the request crossed to the Hub")
@@ -551,10 +557,7 @@ func TestAuthzToken_RequiredAndVerifiedBeforeTheLegIsSent(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env, rec, r := run(t, row.fault)
-			var body struct {
-				Error string `json:"error"`
-			}
-			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusBadGateway || body.Error != wantAuthzNoToken {
+			if rec.Code != http.StatusBadGateway || refusalText(t, rec) != wantAuthzNoToken {
 				t.Fatalf("answer %d %s, want 502 %q", rec.Code, rec.Body.String(), wantAuthzNoToken)
 			}
 			if env.routeHitCount() != 0 {

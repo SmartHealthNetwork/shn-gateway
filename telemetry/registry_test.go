@@ -106,8 +106,8 @@ func TestHTTPServerBound_MON_R18(t *testing.T) {
 	if got := HTTPServerRequestDuration.SeriesBound(); got != want || HTTPStatusErrorPairs() != pairs {
 		t.Errorf("bound %d with %d status and error pairs, want %d with %d", got, HTTPStatusErrorPairs(), want, pairs)
 	}
-	if routes != 128 || len(HTTPStatusCodes) != 900 || want != 1229824 {
-		t.Errorf("%d method-route pairs, %d status codes, bound %d: pinned 128, 900 and 1229824", routes, len(HTTPStatusCodes), want)
+	if routes != 132 || len(HTTPStatusCodes) != 900 || want != 1268256 {
+		t.Errorf("%d method-route pairs, %d status codes, bound %d: pinned 132, 900 and 1268256", routes, len(HTTPStatusCodes), want)
 	}
 }
 

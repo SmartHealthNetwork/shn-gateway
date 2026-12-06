@@ -467,7 +467,8 @@ func carriedMembersIn(view canonicalView, leg string) (members []string, unreada
 		partySlots = map[uintptr]bool{}
 	}
 	set := map[string]bool{}
-	pointers := map[string]string{} // a carried Patient's fullUrl or #id → what it names
+	pointers := map[string]string{}        // a carried Patient's fullUrl or #id → what it names
+	entries := map[string]map[string]any{} // every carried entry's resource, by its fullUrl
 	var refs []string
 	var walk func(node any, fullURL string, contained bool)
 	walk = func(node any, fullURL string, contained bool) {
@@ -521,6 +522,9 @@ func carriedMembersIn(view canonicalView, leg string) (members []string, unreada
 				refs = append(refs, ref)
 			}
 			entryURL, _ := v["fullUrl"].(string)
+			if res, ok := v["resource"].(map[string]any); ok && entryURL != "" {
+				entries[entryURL] = res
+			}
 			for k, child := range v {
 				switch {
 				case k == "resource" && entryURL != "":
@@ -561,6 +565,20 @@ func carriedMembersIn(view canonicalView, leg string) (members []string, unreada
 	}
 	walk(doc, "", false)
 	for _, ref := range refs {
+		// A reference whose own text names a type or an id that its carried
+		// target (the entry its fullUrl resolves to) does not have, where
+		// either is a Patient, is a contradiction the patient fence refuses
+		// (textContradictsAPatient): its patient is uncertain, so
+		// the omission is recorded, and every patient either reading names is
+		// named, never fewer. One between other types names no patient.
+		if target, ok := entries[ref]; ok {
+			if textContradictsAPatient(ref, target) {
+				unreadable = true
+				if m, ok := pointers[ref]; ok && m != "" {
+					set[m] = true
+				}
+			}
+		}
 		if m, ok := read(ref); ok {
 			if m != "" {
 				set[m] = true

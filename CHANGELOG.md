@@ -4,6 +4,293 @@ What each `shn-gateway` release changed, section by section, newest release
 first. Each release's notes are also published with it on GitHub. What the
 stability promise covers is in [`STABILITY.md`](STABILITY.md).
 
+## A reference that names one resource and resolves to another is refused as a contradiction (v1.19.0)
+
+- **Fixed (both roles, on the patient checks listed below):** a reference that resolves through a Bundle entry's `fullUrl` must agree with that entry. The resource type its own text names, its declared `type` and the entry's `resourceType` must be one type, and the id its text names must be the entry's `id`. A reference that disagrees is refused; where the refusal states why, it reads `reference type contradicts its target` or `reference id contradicts its target`. A reference whose text names no type or id is read as the entry it resolves to, as before, and a reference that agrees with its entry is unchanged. Earlier releases did not check such a reference against the bound patient. Upgrade to apply the check.
+- **Where, and at which level:** on the CDS Hooks prefetch values your system sends, the resources a DTR `$questionnaire-package` or `$next-question` request carries, and a federated-query answer's records, it is the content check it was before (`patient.mixed`, or `patient.answer` on a federated answer): refused at `strict`, recorded and carried as sent at `observe` and `structural`, and not checked at `none`. On the records your gateway reads from your own system and on the messages it builds itself, such as the claim update that carries a facility's report, it is refused at every level, as another patient's record is.
+- **A Provenance target** that resolves through a Bundle entry's `fullUrl` is held to the same: one whose text or declared `type` names another type than that entry's, or whose text names another id, is refused as `target type contradicts its target` or `target id contradicts its target`.
+- **The involved list** your gateway sends on a request that carries a reference whose text names a type or id its entry does not have, where either is a Patient, names every patient the text or the entry names, and records one `request-unreadable` omission for it, since which patient it means cannot be read with certainty.
+
+## A requester's Prefer reaches the recipient's system, and the answering gateway's edits reach the requester's (v1.19.0)
+
+- **Changed (payer and provider, every leg, at every conformance level):** your gateway declares `v1hdr`. On a request it carries from your system, it frames your system's `Prefer` as sent to a recipient's gateway that declares `v1hdr`, on every leg (a coverage eligibility request or a CDex attachment submission is framed for it alone), and records each preference it does not frame in `requestHeadersNotCarried`, never refusing the request. As recipient, it sends a framed `Prefer` to your system as the HTTP `Prefer` of the leg's forward. A `Prefer` framed on a leg other than a subscribe leg is carried, where v1.17.0 and v1.18.0 refused it.
+- **Not carried: `Accept`, `_format` and a `Prefer` stating `return`, on any leg:** a `Prefer` states `return` when it is one of its preferences or a parameter of one (some recipient parsers split a `Prefer` on `;` as on `,`). Each asks your system for another form of the answer (another media type; `minimal`, an `OperationOutcome`). On every leg but the PAS notification's content leg and a DTR client's ValueSet `$expand` and error report, gateway code reads the answer in the form the leg asks for today: a network rule, a registered edit (E-08, E-10, E-12, E-20), a record the gateway keeps (a PAS pend or decision, an inquiry's outcome, the DTR questionnaire's issuer), or a conformance check. Not every one of those readers refuses an answer it cannot read: some would read nothing from it and say nothing, leaving an edit or a record unmade. So none of the three is carried, your system is asked for the answer it gave before, with the leg's own `Accept` and no `_format`, and each is recorded (`answer-form-not-carried`), on the requester's side and on the recipient's if a frame carries one.
+- **Not carried: an asynchronous answer:** a `Prefer` stating `respond-async`, as a preference or a parameter of one, is never carried, and is recorded (`answer-not-carried-async`): the network does not carry an asynchronous answer's `Content-Location`, so your system's request is answered synchronously, as before.
+- **A subscriber's channel wins (recipient):** a `Prefer` a subscriber's channel names on a notification your gateway delivers is kept, and the framed one is recorded (`recipient-configured`), never refused. `PAYER_DAVINCI_BACKEND_HEADERS` cannot set `Prefer` (from v1.19.0 it is dropped at boot), so a framed `Prefer` reaches your system as the requester's system sent it.
+- **Recorded (recipient):** each preference framed to your gateway on a leg whose `2xx` it answers from your own records, or with an answer it builds, without forwarding the request to your system (`recipient-answered-from-records`).
+- **Added (refusals, network rule, every level):** a request frame stating `format` on a leg whose frame already carries its query (a CDex Task read, a topic Subscription's interaction), a `format` that is not one query parameter value, or a `Prefer` or `Accept` that is not an HTTP field value (a control character, NUL), is refused `400` on message `integrity`, with nothing sent to your system. A participant's system cannot send such a value and a requester's gateway frames none of them, so each refusal bites only a nonconforming gateway's frame, never a participant's request. An empty `Prefer` or `Accept` is no preference, never refused.
+- **Added (both roles):** the answering gateway frames the registered edits it made on a `2xx` answer (`edited`) to a requester that declares `v1hdr`, never leaving them out for room in the frame. The requester's gateway names them in `X-SHN-Edited` on the answer it relays to your system, before its own edits, by registered name, or by id when its registry holds none, and records them (`answerEditsStated`, `answerEditsUnregistered`). An `edited` that is not a comma-separated list of tokens, or is over 1024 bytes, is answered `502` on message `integrity`, and the answer is not read. A list of tokens the gateway cannot read as edit ids (more than 16, or an id form it does not know, as an answering gateway of a later release may state) is never refused: the tokens are disclosed in one `X-SHN-Edited` value, as stated, after the gateway's own edits, and counted (`answerEditsNotParsed`). Edits stated on an answer your gateway refuses after reading it, or replaces with one it builds, are neither disclosed nor recorded.
+- **Unchanged:** a request your gateway builds, a module ingress client's among them, frames no preference. The gateway's own reads on a subscribe leg carry none, and a subscriber's return preference on a subscribe leg keeps its own rule. A leg that carries its query carries its `_format` there, once, as sent.
+- **Mixed releases:** each change needs both gateways at v1.19.0. With an older gateway on either side, the request and the answer are carried as before, and the requester's gateway records the preferences it did not frame. A recipient's gateway rolled back to v1.17.0 or v1.18.0 refuses a framed `Prefer` on a leg other than a subscribe leg, as those releases did, until its capabilities, declared again at its start, reach the requester's gateway.
+
+## A questionnaire package or value set expansion answer may be up to 16 MiB (v1.19.0)
+
+- **Added (provider's gateway, every level):** on each leg it sends, your gateway states the largest answer it reads in `X-SHN-Answer-Max-Bytes`: 22 MiB of answer envelope on `dtr-questionnaire-fetch` and `dtr-valueset-expand`, which holds 16 MiB of answer body, and 8 MiB on every other leg. It reads the Hub's answer to that limit. It then holds the opened answer's body, a framed refusal's included, to the leg's body limit, 16 MiB on those two legs. An answer over it is refused `502 response body too large`, with `X-SHN-Delivered: yes`, since the payer's system answered, and recorded as your gateway's refusal on `limit`.
+- **Changed (payer's gateway, every level):** your gateway reads your system's answer up to the limit the Hub states the requester reads: 16 MiB of body on `dtr-questionnaire-fetch` and `dtr-valueset-expand` when the requester reads 22 MiB, and 8 MiB otherwise, as before. It holds the sealed answer to that limit. A requester that states no limit, as every gateway before v1.19.0, or one it cannot read, is held to 8 MiB, as before. Every other leg keeps 8 MiB. An answer over the limit is refused as before, `502 response body too large` with `X-SHN-Delivered: yes`, now attested and recorded on `limit`: `{"error":"response body too large","rule":"limit"}`.
+- **Added (both roles, every level):** an answer over 8 MiB takes the same budget your gateway's large request envelopes take (`ATTACHMENT_INFLIGHT_BYTES`; by default a tenth of the task's memory), until it is answered. With no room for it now, it is refused at once and never queued. It is refused with `502` and `Retry-After`, marked `X-SHN-Delivered: yes`, since the other participant's system answered and may have acted, and recorded on `limit`. It is never refused with `503`, which says nothing was acted on.
+  - At the payer's gateway, the refusal is `{"error":"large answer refused: this gateway holds as many as it can","rule":"limit"}`.
+  - At the provider's gateway, your system is told the recipient answered, that your gateway had no room to hold the answer now, and the wait.
+- **Added (both roles, log):** each refusal of an answer for its size or for room logs one line naming the leg, the answer and body limits, the limit the requester stated, and the bytes read. The exchange record keeps the rule and the status, as before. You read the bound that applied from the leg and the requester's stated limit.
+- **Changed (provider's gateway, every level):** when the Hub refuses an answer after the recipient answered and states a wait, your system is told the wait in `Retry-After`, beside the delivered answer. This covers the Hub's own refusal for its large-envelope budget, and the payer's gateway's refusal for room, whose wait the Hub relays from the network's deploy. Only a refusal for room carries a wait to your system: a delivered refusal on any other rule, or one that states no wait, is answered as before.
+- **Changed (both roles, every level):** a refusal of an answer for its size, or for the room to hold it, is recorded on `limit`, where releases before v1.19.0 recorded `routing`. It covers your gateway's own refusal, the payer's gateway's attested refusal, and, as your gateway records them, the Hub's refusals of an answer over its limit or with no room to hold it (`502`, delivered). The Hub's refusal of a request it has no room for (`503`, nothing delivered) stays on `routing`. A gateway before v1.19.0 attested its size refusal on `routing`, as every gateway attests its refusal of its system's redirect to another origin; the Hub relays neither's text. Your gateway answers a refusal on `routing` as the recipient's gateway's refusal of its system's answer (`502`, delivered), no longer as `response body too large`, and records it on `routing` as attested. Before, a refusal of a redirect was answered as an answer too large.
+- **Changed (provider's gateway before v1.19.0, behind a payer's gateway from v1.19.0):** a gateway before v1.19.0 reads a size refusal only on `routing`. When the payer's gateway refuses its system's answer for size, now attested on `limit`, the earlier gateway answers your system with its delivered refusal, `502` marked `X-SHN-Delivered: yes` (`the recipient received this request and answered, but its gateway refused to send the answer; …`), where it answered `502 response body too large`. It is still delivered yes, so nothing is sent again.
+
+## The validator backport names who modified it and the upstream versions it matches; two deploy texts say what they mean (v1.19.0)
+
+- **Changed:** the backport's modified `ValidatorWrapper.java` (`deploy/validator/backport/src/`)
+  names who modified it, Smart Health Network, and the upstream versions it matches: it is modified
+  from HAPI FHIR v8.10.0, whose `ValidatorWrapper.java` is unchanged through v9.0.0 (both tags hash
+  to the backport's `upstream_source_sha256`). The comment keeps its two lines, so the compiled class,
+  the patched WAR and every output hash in `provenance.json` are unchanged. Only
+  `patched_source_sha256` moves, to the new source's hash.
+- **Changed:** the evaluation HAPI image's Dockerfile (`deploy/eval/hapi/`) describes its IG set
+  exactly: the validator image's 2.0-lane HL7 packages at the same versions and digests, with the
+  same validation-support package and without SHN's carry package, which that lane also loads. It
+  no longer compares the set with a deployment outside this module.
+- **Changed:** the validator recordings' READMEs (`deploy/validator/testdata/recordings/`,
+  `app/testdata/recordings/`, `engine/testdata/recordings/`) describe how each recording's
+  requests were re-sent, without naming a script the module does not ship. Each recording's own
+  `captured` record is unchanged.
+
+## A DTR client's ValueSet $expand and $log-questionnaire-errors reach its payer through both gateways (v1.19.0)
+
+- **Added (provider's gateway, at every conformance level, with no setting):** your gateway serves a DTR client's ValueSet `$expand` and its `$log-questionnaire-errors` report, the two calls DTR has it make to its payer beside the questionnaire package and its rounds. They ride two new legs, `dtr-valueset-expand` and `dtr-questionnaire-error-log` (evolving). Each is served at the payer's own DTR base on your gateway, `POST /dtr/payer/{payer}/ValueSet/$expand` and `POST /dtr/payer/{payer}/Questionnaire/$log-questionnaire-errors` (the base the adaptive addresses your gateway issues for that payer are under), and at the plain `POST /ValueSet/$expand` and `POST /Questionnaire/$log-questionnaire-errors`. A call at the plain endpoint goes to the payer whose questionnaire package, carried by your gateway, issued the ValueSet or Questionnaire it names: a canonical named with its version is matched by that url and version, and one named with none by its url, across every version your gateway recorded for it. Routing by issuer knows only the issuers your gateway has recorded: a url a second payer also issues, whose package your gateway never carried, goes to the payer whose package it did carry. Each call is carried as your client sent it, at the `pa.dtr` line the pair shares or, when they share none, at your gateway's own (refused for the pair only under your own `REQUIRE_SHARED_LINE`), and authorized for no patient. The payer's answer reaches your client as its system wrote it; an expansion is never parsed, and is held to the same answer bound as a questionnaire package's. Neither call nor answer is judged for its conformance at any level. A `$log-questionnaire-errors` report must carry no PHI (DTR-oper-2b); your gateway never reads it for any.
+- **Added (provider's gateway):** the refusals your gateway makes itself, before anything is sent. A bearer whose scopes permit neither call is refused `403` (`insufficient_scope`) on `authority`, before the body is read: `$expand` takes a scope that permits reading a ValueSet (`system/ValueSet.read`, `system/ValueSet.r`, the DTR IG's `system/valueset.rs`, `system/*.read` or `system/Davinci.write`), and the report takes the scope the questionnaire routes take. A body over the network's request limit is refused `413`. A base naming no registered payer, a plain-endpoint call naming no ValueSet or Questionnaire your gateway recorded, one whose canonical more than one payer issued, and one naming more than 256 are each refused `422` on `routing`, naming the payer's DTR base. A gateway that cannot read its issuer record answers `503`, as its own failure. A payer whose gateway does not take the leg is refused by the network, and that refusal is carried as on every leg.
+- **Added (provider's gateway):** the ingress CapabilityStatement at `GET /metadata` declares FHIR R4's `ValueSet.$expand` and DTR's `Questionnaire.$log-questionnaire-errors`, and the SMART configuration's `scopes_supported` adds `system/ValueSet.read`.
+- **Added (access line and exchange record):** `issuerMatch`, on a call at a plain DTR endpoint whose payer your gateway found by issuer: `canonical` when each canonical the call named that your gateway recorded was matched by its url and version, `url` when one it named with no version was matched by its url alone. It is stated once the record names the payer, even if the call is then refused because that payer is not registered. Absent otherwise. The exchange kinds add `dtr-valueset-expand` and `dtr-questionnaire-error-log`, and the routes `dtr-expand` and `dtr-error-log`.
+- **Added (payer's gateway, unconditionally):** your gateway takes both legs and declares them. Each is delivered, as the provider's client sent it, under your system's DTR base (`PAYER_DAVINCI_DTR_BASE_URL`, or `PAYER_DAVINCI_BASE_URL` without it, or the base your system publishes for the line), at `/ValueSet/$expand` and `/Questionnaire/$log-questionnaire-errors`, with `X-SHN-Requester` naming the provider as on the other DTR requests. Your system's answer, whatever its status, is carried to the provider as it wrote it, apart from a `Location` header it states, which your gateway removes as on every DTR answer (E-24). A system that serves neither operation answers for itself, and that answer is carried.
+- **Added (provider's gateway, at start-up):** a provider's ingress client registering a ValueSet scope that SMART does not spell (for example `system/valueset.read`) is warned of as the gateway starts, naming the client and the scope. The gateway still starts, as it did before, and the scope permits nothing, so the `$expand` routes refuse that client `403` (`insufficient_scope`) on `authority` unless its other scopes (the umbrella, a wildcard or a correctly spelled ValueSet scope) admit it; the warning says which. Each such scope is warned of. SMART's spellings and the DTR IG's own `system/valueset.rs` warn of nothing.
+- **Added (Go API):** in `engine`, `DTRIssuerURLStore`, a `DTRIssuerStore` that also resolves a url named with no version (`LookupDTRIssuerURL`), implemented by the in-memory record (`*MemDTRIssuers`) and, in `connectors/pgstore`, the Postgres store (`*PgStore`). A gateway finds it by type assertion, so a record that implements `DTRIssuerStore` alone works as before: it resolves no url alone, and a call at a plain DTR endpoint naming only such a url is refused `422` on `routing`, naming the payer's DTR base. Also `RouteDTRExpand`, `RouteDTRErrorLog`, `ExchangeRecord.IssuerMatch` with `ExchangeIssuerMatchCanonical`, `ExchangeIssuerMatchURL` and `ExchangeIssuerMatches`, `ProviderScopesReachResourceRoutes`, `ProviderBootRefusedScopeResources`, `ProviderBootWarnedScopeResources` and `ProviderBootRefusalRelease`; in `diagnostics`, the access line's `IssuerMatch`.
+- **Deprecated (provider's gateway, at start-up):** starting with a misspelled ValueSet scope. From shn-gateway v2.0.0 the gateway will not start with one, as it already does not with a misspelled scope on another route's resource type.
+- **Changed (metrics):** the exchange record's EMF series bound rises from 1,023 to 1,117 (1,342 with the conformance and in-flight metrics, from 1,248), and the HTTP server metric's series bound from 1,229,824 to 1,268,256, with the two legs' exchange kinds and the four routes. They are caps: a gateway reaches only the combinations its own traffic produces.
+
+## A CRD request answered with another request's failed CDS service listing read is recorded as the payer's system's failure (v1.19.0)
+
+- **Changed (payer's gateway, the access line, metrics and the exchange record):** a CRD request answered with a failed read of your CDS service listing that another request made settles as your system's upstream error, as the request that made the read does. That covers a request inside the five seconds a failed read is remembered, and one that waited for a read that failed. Its `backend` is that read's class, with no status and no latency, and `BackendCalls` counts no call of its own, so `BackendError`, where it counts the read's class, counts each such request, not one per failed read. Before v1.19.0 such a request was recorded as your gateway's own refusal, naming no rule.
+- **Changed (payer's gateway):** a CRD request that ends while it waits for another request's read of your listing is recorded as `other`, as a call cut short by its request's end is. Before v1.19.0 it was recorded as your gateway's own refusal.
+- **Unchanged:** the answer, `502 payer CDS service listing unavailable`, and what is sent to your system.
+
+## A Hub refusal of a federated query whose token names no custodian is recorded on authority (v1.19.0)
+
+- **Changed (requester's gateway, exchange record, every conformance level):** the network can
+  now require a custodian on a consent-gated leg, behind a setting that is off in every
+  environment. Where it is on, the Hub refuses `403` a federated query whose token names no
+  custodian (`authz token names no custodian on a consent-gated leg`), or whose involved
+  patient's token names none (`an involved patient's authz token names no custodian on a
+  consent-gated leg`). Your gateway answers your system `502 hub refused the exchange: …` as
+  for every Hub refusal of its own standing. It now records either refusal as `refused` on
+  `authority`, the rule its `X-SHN-Refusal` names. Before, it was recorded with outcome `other`,
+  naming no rule.
+- **Unchanged:** while the network's setting is off, no such refusal is made. Your gateway
+  declares the `custodian` token claim from shn-gateway v1.18.0, so its federated queries carry
+  a custodian wherever the facility's gateway declares it too.
+
+## A payer's system is told which provider the network authenticated as the sender of each CRD hook call (v1.19.0)
+
+- **Added (payer's gateway, at every conformance level, with no setting):** each hook call your gateway makes to your CDS service within a provider's CRD request (`/cds-services/<service id>`, for the order-select, order-sign and order-dispatch hooks), and each read of your system of record within it, carries `X-SHN-Requester: <provider participant id>; identifiers="<system>|<value> …"`, naming the provider the network authenticated and the NPIs the network's registry attests for it, as on a provider's PAS request. The body is unchanged: a system that ignores the header receives exactly what it did before. Your gateway sets it alone and never carries one from a caller or from the provider's request frame. The read of your CDS service listing (`GET /cds-services`) names no one: one read of it serves every CRD request your gateway carries while it holds the listing. With CDS Hooks client authentication, the client JWT a hook call carries is your gateway's own credential, and the header changes nothing in it.
+- **Changed (payer's gateway, on these legs, at every conformance level):** a sender the network cannot state reaches nothing of your system. A provider whose registry entry your gateway does not hold when the leg opens is answered `500 the gateway cannot name the request's sender to its participant's system: the sender left its registry after the request reached it; nothing was sent`. That is your gateway's own failure, never a judgment of the request, and it is recorded as that failure (outcome `other`, no rule), not as a refusal. A sender your gateway's registry holds in a role that does not send these requests is refused `403 the request's sender is not registered in a role that sends this request; nothing was sent` on `authority`. Before v1.19.0, such a request was carried, naming no sender.
+
+## The validator and evaluation HAPI image builds take the Tomcat jars from an optional build context (v1.19.0)
+
+- **Changed (build, `deploy/validator`, `deploy/validator/backport` and `deploy/eval/hapi`):** the
+  three Tomcat 11.0.25 jars the build puts in place of the HAPI WAR's 11.0.22 ones are fetched in
+  a `tomcat-jars` stage, which a build may replace with a build context of the same name
+  (`--build-context tomcat-jars=docker-image://<image>@sha256:<digest>`, or compose
+  `additional_contexts`). `deploy/validator/verify.sh` and `deploy/validator/backport/prepare.sh`
+  pass one when `SHN_TOMCAT_JARS_CONTEXT` names it, and refuse a value other than
+  `tomcat-jars=docker-image://<image>@sha256:<64 hex>`. Either way the
+  build checks each jar against the same pinned sha256, so the context adds no trust.
+- **Unchanged:** a build that passes no such context, as a build of your own does, fetches the
+  jars from Maven Central against their pins, as before. The images' contents are unchanged.
+
+## A payer's backend headers never carry a header the gateway sets itself (v1.19.0)
+
+- **Deprecated (payer's gateway, `PAYER_DAVINCI_BACKEND_HEADERS`):** a header your gateway sets itself on a request to your system is never one of these fixed headers. `X-SHN-Requester`, `X-SHN-Edited` (the edits the network discloses), and `If-Match` and `Prefer` (a subscriber's own conditions on a call of its Subscription) are dropped from the setting, with a boot warning naming each, and never sent. Each is your gateway's or the network's statement, so a configured value never reaches your system on a request where the gateway sets none, such as the CDS service listing read or a connectivity probe. The names refused at boot (`Authorization`, `Content-Type`, `Accept`, `X-Correlation-Id` and the rest) stay refused.
+- **Changed (Go API):** `engine.WithBackendHeaders` drops every name `engine.BackendRequestHeaders` lists, not `X-Correlation-Id` alone, and a set left with none adds nothing to the client.
+- **Added (Go API):** `engine.BackendRequestHeaders`, the header fields the gateway sets itself on a request to its participant's own system, canonicalized.
+- **Upgrade note (payer's gateway):** a gateway upgraded with `X-SHN-Requester`, `X-SHN-Edited`, `If-Match` or `Prefer`, in any case, in `PAYER_DAVINCI_BACKEND_HEADERS` boots, drops each with a warning (`gateway: WARNING PAYER_DAVINCI_BACKEND_HEADERS names <name>, a header this gateway sets itself: it is dropped and never sent; a later major release refuses it`), and keeps the rest of the setting. Dropped with a warning; refused from the next major. Remove the name from the setting: your gateway sets each of these itself where it applies.
+
+## The gateway builds on shn-sdk v1.20.0 (v1.19.0)
+
+- **Changed:** the gateway pins shn-sdk v1.20.0.
+- **Changed (provider):** the provider ingress CapabilityStatement's `$next-question`
+  documentation now says that a round sent to the plain endpoint with no address your gateway
+  re-keyed is routed to the payer whose questionnaire package, carried by your gateway, issued the
+  Questionnaire it names, and refused when no one payer did, as your gateway has routed such a
+  round since shn-gateway v1.18.0. Before, it said such a round was refused.
+- **Unchanged (every role):** shn-sdk v1.20.0's other changes are in code your gateway does not
+  call with them set, or do not change what it sends, answers, refuses or records:
+  - the consent check reads its answer to 8 MiB and fails one over it as a failed consent check,
+    as it did when the answer was cut at that size;
+  - the SDK's requesters, which your gateway does not call;
+  - the leg table's `crd-visit` leg, named ahead of its taxonomy row, which the network routes
+    nowhere until the row lands.
+
+## A refusal the network makes itself is marked the network's, naming its rule (v1.19.0)
+
+- **Added (every gateway, every route it mounts, every conformance level):** every error answer
+  your gateway builds itself for your system carries `X-SHN-Refusal`, naming one mark:
+  - the network rule it refused on: `authentication`, `authority`, `consent`, `routing`, `replay`,
+    `integrity`, `audit`, `fidelity`, `conformance` or `limit`;
+  - `participant-system`: a participant's own system, yours or your counterpart's, did not
+    answer usably;
+  - `unreachable`: the network could not reach the next party (the Hub, the Authorization
+    Framework or the recipient's gateway) or got no answer from it (none in time, or its
+    connection failed after the request was sent), or the recipient's gateway took no action
+    because it does not know yours yet;
+  - `fault`: a network component that was reached failed itself, or refused on no rule the mark
+    can name.
+
+  An answer carried from your counterpart never carries it, so the header tells an answer your
+  gateway built from any answer carried from your counterpart, with no need to read the text. A
+  refusal or failure of your counterpart's gateway, which the Hub delivers, is marked by how that
+  gateway answered the Hub:
+  - in its answer frame (the refusals it answers the leg with once it has read the request, when
+    it can send that frame): carried as that gateway sent it, without the header;
+  - with a `4xx` (a refusal before that, a request it could not decrypt among them): your gateway
+    answers `the recipient's gateway refused the exchange (<status>)` and marks it `fault`, since
+    the Hub states no rule of it;
+  - with a `5xx` stating nothing the Hub reads: your gateway answers that the recipient may have
+    received the request, and marks it `participant-system`. A known limitation: the Hub cannot
+    tell that gateway's own refusal or failure, its refusal of an answer it cannot send among them,
+    from its system's, so both are marked `participant-system`;
+  - with its `502` stating that it refused to send its system's answer after its system answered:
+    marked with the rule that gateway attests; `fault` when it attests none, or `fidelity`, whose
+    stage the Hub's answer does not carry;
+  - with its `503` stating that it took no action: `routing` when it had no room for the envelope,
+    and `unreachable` when it does not know your gateway yet;
+  - with no answer the Hub could read: `unreachable` when it could not be reached, none came in
+    time or the connection failed after the request was sent, and `fault` when its answer could
+    not be read.
+
+  A refusal the Hub makes itself after forwarding (of an answer it could not carry, or for an audit
+  record it could not append) is marked with the Hub's rule, whatever that gateway answered. An
+  answer from a proxy or load balancer in front of that gateway, which the Hub cannot tell from
+  that gateway's, is marked as if that gateway gave it: a known limitation, under which a `5xx`
+  such a proxy answers while that gateway is down is marked `participant-system`, not
+  `unreachable`.
+- **Added (FHIR routes):** where a route that keeps an exchange record answers an
+  `OperationOutcome` it builds (the FHIR operation routes, and a FHIR read's or search's `404`),
+  its first issue names the mark in `details`, as a coding with system
+  `tag:smarthealthnetwork.org,2026:network/refusal`, ahead of the delivery coding
+  (`tag:smarthealthnetwork.org,2026:gateway/delivered`) when one is stated.
+- **Added:** on the CDS Hooks route, the discovery and configuration documents, the token endpoint
+  and the `/scenario` routes, the body and its content type are unchanged: the header alone marks
+  the answer. On the token endpoint, an assertion whose `jti` was already spent is marked
+  `replay`, and one with no `jti` is marked `authentication`; both keep the text `missing or
+  replayed jti`.
+- **Added:** the mark follows the exchange record, which the gateway now keeps for every call
+  whether or not `ExchangeObserved` is set, and still emits only when it is. A refusal recorded
+  on rule `other` is marked `fault` and logged:
+  `gateway: refusal <status> on route <route> by <party> named no rule: marked fault`.
+- **Changed (exchange record):** refusals that recorded `other` now record the network rule they
+  refuse on, each with its registered reason. Their answers are unchanged.
+  - Every ingress: a request body that cannot be read whole (`400 read body failed`) is
+    `integrity`.
+  - CDS Hooks ingress:
+    - a request that cannot be read (`400 parse cds request failed`) is `authority`; one that
+      repeats a member name is `integrity`; one past the relay's carrying limits is `limit`;
+    - a request with no `context.patientId` is `authority`;
+    - an unknown CDS service (`404`) is `routing`.
+  - Eligibility, on the provider's ingress and the payer's gateway: a request that cannot be read
+    (`parse eligibility request failed`, `parse member failed`) is `authority`; one that repeats a
+    member name is `integrity`; one past the carrying limits is `limit`. A Bundle whose entries
+    cannot be read one way only is `authority`. A request whose payer-naming members cannot be
+    read is `routing`.
+  - PAS inquiry, on the provider's ingress and the payer's gateway, follows the same rules:
+    - a Bundle, entry or Claim that cannot be read is `authority`, `integrity` for a repeated
+      member name, or `limit` past the carrying limits;
+    - a body that is not a Bundle, a Claim with no patient, and a Bundle with no `Claim.patient`
+      are `authority`.
+  - A provider's base, or a payer's PAS base, that names no provider or payer (`404`) is `routing`,
+    each with its registered reason.
+  - Module 1's `/scenario` routes:
+    - a request missing its member or continuation, or naming an unknown branch or persona set,
+      is `integrity`;
+    - an unknown or lost continuation, a member with no canary twin, and no such pending scenario
+      are `routing`.
+- **Changed (embedding the engine without `ExchangeObserved`):** the gateway now knows what it
+  already knew with `ExchangeObserved` set, and answers as it did then:
+  - a gateway that refuses its own answer after its system answered (a requester key it cannot
+    seal to, or the answer's token refused) attests the refusal delivered to the Hub, with the text
+    that says the recipient may have acted;
+  - a responding gateway that fails says whether it failed before or after forwarding the request
+    to its system, where it said that was not known.
+
+  A gateway built from this repository always sets `ExchangeObserved`, so its answers are
+  unchanged.
+- **Changed (exchange record):** answers that recorded a refusal on `other` now record what they
+  are. Their answers are unchanged.
+  - The DTR answer carried across IG lines: when it cannot be renamed into your line, the record is
+    `refused` on `fidelity`, stage `build`. When the renamed answer fails its check at your line,
+    it is `fidelity`, stage `verify`.
+  - The gateway's own failure is outcome `other`, never a refusal. This covers:
+    - a check that could not run on an answer it carries (no validator lane, the validator
+      unavailable, a profile that could not be checked);
+    - the DTR answer's line check that could not run, or its Provenance record that failed;
+    - a Coverage search your system answered unreadably on the DTR ingress;
+    - module 1 finding an answered leg unusable for its scenario, its member's open order with no
+      identity, or its own build of an item, amendment or Provenance after the legs answered;
+    - a refusal this gateway built that its own ownership check then refused (a bare `500`).
+- **Deprecated (CDS Hooks route):** the JSON error body, with its `error` member and the problem
+  details members after it. From shn-gateway v2.0.0, the route answers its own errors as an
+  `OperationOutcome` in `application/json`, carrying the mark's coding and the delivery coding,
+  as CRD's hook-10 asks. Until then, the body is unchanged.
+
+## The validator image's notices name only what its HAPI WAR carries (v1.19.0)
+
+- **Fixed:** the validator image's third-party notices (`deploy/validator/licenses/`) are drawn
+  from the notices of the Kit, which bundles a second WAR. Where that WAR carries another
+  version of a library, a row named that version's licence, licence texts, jar-carried files and
+  sources beside the HAPI WAR's. Each row now names only the version the image's HAPI WAR
+  carries. Hibernate ORM lists only Apache-2.0 (its 7.x licence) and logback only its 1.6.5
+  licence, and each jar-carried licence file named is in the HAPI WAR's own jar. Five licence
+  texts leave `licenses/third-party-licenses/`: `EPL-1.0.txt`, `LGPL-2.1.txt`,
+  `mssql-jdbc-12.4.3.jre11.txt` and `swagger-ui-5.21.0.txt`, which only the other versions
+  needed, and `jul-to-slf4j-2.0.17.txt`, the same text as the licence file in the HAPI WAR's
+  `jul-to-slf4j` jar, which its row now names.
+- **Unchanged:** the libraries the image carries and their licences. No licence text the image
+  needs was missing before, and none is removed now.
+
+## A payer's Location on a 2xx answer is removed under a registered edit (E-24) (v1.19.0)
+
+- **Changed (payer, on CDS Hooks, DTR `$questionnaire-package` and `$next-question`, the PAS submission, update and inquiry, coverage eligibility forwarded to your own endpoint, and the CDex `$submit-attachment`, at every conformance level):** when your system answers with a `2xx` that states a `Location`, your gateway relays the answer into the network without it as registered edit E-24 (`answer-location-remove`), and its exchange record names the edit (`answerOwnership` `edited`, `answerEdits` `["E-24"]`). The `Location` names an address in your own system, which the provider's system cannot reach through the network. Before, the `Location` was left out without a record.
+- **Unchanged:** what the provider's system receives. The body is your system's byte for byte, so its `ETag`, `Last-Modified` and `Retry-After` are carried as before. An answer that states no `Location` is relayed exactly and records no edit. A CDex Task's `Location` is still E-16's, and a Subscription's E-23's. On a notification delivery's answer and a CDex Task read's answer the `Location` is still left out without a record.
+- **Mixed releases:** the edit is made by the payer's gateway alone, so it needs no release of the provider's gateway.
+
+## A PAS request keeps the media type its sender declared (v1.19.0)
+
+- **Changed (provider, on the PAS submission, update and inquiry carried from its own system, at every conformance level):** your gateway frames the request with the FHIR JSON media type your system declared, `application/fhir+json` or `application/json`, with its parameters (for example `;charset=utf-8` or `;fhirVersion=4.0`), as it has framed a DTR operation, and the payer's gateway sends the payer's system that type as `Content-Type`, with the matching `Accept`, as a direct client's request would reach it. Your system's own `Accept` is never sent in its place: the network reads a PAS answer as FHIR JSON to carry it. A request that declares neither type is framed `application/fhir+json`, as before. Before, every PAS request reached the payer's system as `application/fhir+json`.
+- **Unchanged:** a PAS request your gateway builds itself, a module ingress client's among them, is framed `application/fhir+json`. A CDS Hooks request is `application/json`.
+- **Mixed releases:** every published payer's gateway that accepts request frames, as each does by default, already sends the type a PAS request frame declares, so the change takes effect when the provider's gateway is at v1.19.0, whatever the payer's release.
+
+## A record your system of record answers for another patient is recorded by what it is (v1.19.0)
+
+- **Changed (provider's gateway, CDS Hooks and `$questionnaire-package` ingress, every conformance
+  level):** a request is still refused `502 system of record returned another patient's
+  resource` (or `502 system of record returned a Binary resource`), with nothing sent, when a
+  record your system of record answers for it is another patient's. From shn-gateway v1.19.0 the
+  exchange record and the access line say what it is:
+  - a record your gateway adds to the request: under enrichment (`ENRICH_NATIVE_REQUESTS`),
+    the prefetch values it fills and the Patient and Coverage it adds to a
+    `$questionnaire-package` request; and what it reads through your EHR's `fhirServer`, which it
+    carries to the payer in a CDS Hooks request's `prefetch.coverage`. This includes a request
+    refused `502 no coverage to route by: fhirServer returned another patient's coverage`. It is a
+    refusal of the gateway's own edit: outcome `refused`, rule `fidelity`, stage `build`;
+  - a Coverage your system of record answers only to choose the payer by, which your gateway
+    does not send: by default; under enrichment, from a system that names the patient by an id
+    other than the request's, or after the enrichment's own Coverage search could not be
+    answered or found no active Coverage; and any Coverage but the one added to a
+    `$questionnaire-package` request. No network rule refuses it: outcome `upstream-error`,
+    naming no rule, your gateway answering for its system's failure.
+
+  Before v1.19.0 each was recorded with outcome `other`.
+
+## A payer's system is told which provider the network authenticated as the sender of each eligibility, DTR and documentation submission request (v1.19.0)
+
+- **Added (payer's gateway, at every conformance level, with no setting):** each call your gateway makes to your system within a provider's coverage eligibility request (the forward to your `PAYER_ELIGIBILITY_URL`, or, without one, each read of your system of record the answer is built from), its DTR questionnaire requests (the `$questionnaire-package` forward and each `$next-question` round, with the member's lookups) and its documentation submission (the `$submit-attachment` forward) carries `X-SHN-Requester: <provider participant id>; identifiers="<system>|<value> …"`, naming the provider the network authenticated and the NPIs the network's registry attests for it, as on a provider's PAS request. The body is unchanged: a system that ignores the header receives exactly what it did before. Your gateway sets it alone and never carries one from a caller or from the provider's request frame.
+- **Changed (payer's gateway, on these legs, at every conformance level):** a sender the network cannot state reaches nothing of your system. A provider whose registry entry your gateway does not hold when the leg opens is answered `500 the gateway cannot name the request's sender to its participant's system: the sender left its registry after the request reached it; nothing was sent`. That is your gateway's own failure, never a judgment of the request, and it is recorded as that failure (outcome `other`, no rule), not as a refusal. A sender your gateway's registry holds in a role that does not send these requests is refused `403 the request's sender is not registered in a role that sends this request; nothing was sent` on `authority`. Before v1.19.0, such a request was carried, naming no sender.
+
 ## A topic Subscription's closed shape does not read its meta.profile, and carries a channel.payload left out whose content is stated (v1.18.0)
 
 - **Changed:** on the PAS topic's and the HRex Task topic's subscribe legs, the notifier's gateway holds a Subscription to its topic by its `criteria`, the topic's canonical, alone: its `meta.profile` is not read. A Subscription whose `meta.profile` names a topic's own Subscription profile alone (PAS 2.1.0's `profile-subscription`, which derives from R4's Subscription, as its example writes it), any other profile, or none reaches the notifier's system as sent, at every conformance level, the gateway adding no profile, and the notifier's own answer reaches the subscriber as sent. Before, a `meta.profile` that did not name the Backport Subscription profile was refused `403` on authority.

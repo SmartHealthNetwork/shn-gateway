@@ -443,7 +443,8 @@ func (n *nativeResponder) cdexSubmitURL() string {
 
 // forwardCDexSubmit sends a submission to the payer's own $submit-attachment
 // exactly, and relays whatever comes back with the payer's own media type: a
-// 2xx OperationOutcome, informational or not, and an error alike.
+// 2xx OperationOutcome, informational or not (without its Location, E-24),
+// and an error alike.
 func (n *nativeResponder) forwardCDexSubmit(ctx context.Context, in relay.Body) (LegResult, error) {
 	request, err := restoredRequest(in, "application/fhir+json", n.adaptiveRestore(ctx, in))
 	if err != nil {
@@ -457,5 +458,9 @@ func (n *nativeResponder) forwardCDexSubmit(ctx context.Context, in relay.Body) 
 	if bad.Status != 0 {
 		return bad, nil
 	}
-	return LegResult{Response: relay.Exact(up.body, up.contentType), AnswerStatus: up.status, AnswerHeaders: up.headers, ResponseSubjectForeign: true}, nil
+	relayed, err := relayedAnswer(up, up.contentType)
+	if err != nil {
+		return LegResult{}, err
+	}
+	return LegResult{Response: relayed, AnswerStatus: up.status, AnswerHeaders: up.headers, ResponseSubjectForeign: true}, nil
 }

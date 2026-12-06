@@ -335,6 +335,64 @@ evolving.
 
   The exempt set is unchanged: the same nine edits, E-18 and E-20 now on this
   leg too.
+- **An eleventh recorded exception, v1.19.0:** PAS pass-through is full, and
+  v1.19.0, a minor release, changes one thing in it: the media type a PAS
+  request reaches the payer's system with.
+  - **What changes:** the provider's gateway frames a PAS submission, update
+    or inquiry carried from its own system with the FHIR JSON media type that
+    system declared (`application/fhir+json` or `application/json`, with its
+    parameters), as it has framed a DTR operation, and the payer's gateway, of
+    any published release that accepts request frames (each does by default),
+    sends the payer's system that type as
+    `Content-Type`, with the matching `Accept` (never the provider's own:
+    the network reads a PAS answer as FHIR JSON, the twelfth exception,
+    below). Earlier releases sent every
+    PAS request as `application/fhir+json`. A request that declares neither
+    type, and one the gateway builds (a module ingress client's among them),
+    are sent as before.
+  - **Signed content:** n/a. This exception changes no byte of the request,
+    so a signature in it verifies as it did before.
+  - **Why it was granted:** the request reaches the payer's system with its
+    sender's own type, as it would directly (the network carries what a
+    participant sends).
+  - **Upgrade note:** a payer whose system dispatches on the request's
+    media type must accept `application/json` and the provider's own
+    parameters on `$submit` and `$inquire` before a provider it serves
+    upgrades its gateway to v1.19.0.
+
+  The exception is this media type only, on these requests only: no other
+  full item changes, and it lets no minor release change another.
+- **A twelfth recorded exception, v1.19.0:** CRD, DTR and PAS pass-through are
+  full, and v1.19.0 changes one thing in them: a request's `Prefer` reaches the
+  recipient's system.
+  - **What changes:** between two gateways that declare `v1hdr` (each payer's
+    and provider's gateway from v1.19.0), the requester's gateway frames its
+    system's `Prefer`, as sent, and the recipient's gateway sends it to its
+    system as the HTTP `Prefer` of the leg's forward. Earlier releases sent
+    none. A `Prefer` stating `return` or `respond-async`, as a preference or
+    as a parameter of one, is never carried (`answer-form-not-carried`,
+    `answer-not-carried-async`). A requester's `Accept` and `_format` are
+    framed on no leg (`answer-form-not-carried`): the leg's own `Accept` is
+    sent, and no `_format`, as before; a `_format` inside a query a leg
+    carries (a CDex Task read, a topic Subscription's interaction) stays part
+    of that query, as before. A subscribe leg's own return preference keeps
+    its v1.17.0 rule. A `Prefer` a subscriber's channel names on a
+    notification the recipient delivers wins; `PAYER_DAVINCI_BACKEND_HEADERS`
+    cannot set one (dropped at boot). Each preference not carried is
+    recorded (`requestHeadersNotCarried`), never refused.
+  - **Signed content:** n/a. No byte of the request changes.
+  - **Why it was granted:** the request reaches the recipient's system with its
+    sender's own `Prefer`, as it would directly (the network carries what a
+    participant sends).
+  - **Upgrade note:** a payer's system receives a provider's own `Prefer` only
+    once both gateways declare `v1hdr`; nothing changes for a pair where
+    either side does not. A payer's system reads it as the provider sent it,
+    as it would directly; `PAYER_DAVINCI_BACKEND_HEADERS` cannot replace it,
+    since from v1.19.0 a `Prefer` set there is dropped at boot.
+
+  The exception is `Prefer` only, on these legs only, between gateways that
+  declare `v1hdr`: no other full item changes, and it lets no minor release
+  change another.
 - A full item is deprecated before it is removed: [`CHANGELOG.md`](CHANGELOG.md)
   announces it, and the gateway warns at boot for at least one minor release
   before a major release removes it. An evolving item's removal or change is
@@ -1264,6 +1322,12 @@ to its token endpoint (`docs/CONFIGURATION.md`, native-forward payer mode). Unse
 is byte-identical to an earlier release's; the option adds headers only, never changes a body, and a
 deployment that does not set it is unaffected.
 
+**Deprecated value, v1.19.0:** naming in `PAYER_DAVINCI_BACKEND_HEADERS` a header the gateway sets
+itself on a request to the partner's system (`engine.BackendRequestHeaders`) that the boot does not
+refuse: `X-SHN-Requester`, `X-SHN-Edited`, `If-Match` or `Prefer`. From v1.19.0 such a name is
+dropped from the setting, with a boot warning naming it, and never sent; the rest of the setting is
+kept. A later major release refuses it at boot, as `Authorization` and `X-Correlation-Id` are.
+
 ## Endpoints
 
 The gateway serves HTTP on two listeners, and on a third, the Prometheus pull
@@ -1288,6 +1352,22 @@ From shn-gateway v1.8.0, a provider's gateway serves DTR's adaptive rounds at
 `POST /Questionnaire/$next-question`, `POST /dtr/payer/{payer}/{rest...}` and
 `POST /dtr/fetch-server/{payer}/{line}/{tag}/Questionnaire/$next-question`,
 and its ingress CapabilityStatement at `GET /metadata` lists `$next-question`.
+
+From shn-gateway v1.19.0, a provider's gateway serves a DTR client's ValueSet
+`$expand` and `$log-questionnaire-errors` at each payer's DTR base,
+`POST /dtr/payer/{payer}/ValueSet/$expand` and
+`POST /dtr/payer/{payer}/Questionnaire/$log-questionnaire-errors`, and at the
+plain `POST /ValueSet/$expand` and `POST /Questionnaire/$log-questionnaire-errors`
+(`dtr-valueset-expand` and `dtr-questionnaire-error-log`, evolving), recorded
+on the routes `dtr-expand` and `dtr-error-log`, and its ingress
+CapabilityStatement lists both operations. An ingress client registered with
+a ValueSet scope that SMART does not spell (such as `system/valueset.read`)
+still starts, as before, with a start-up warning naming the client and the
+scope; the scope permits nothing, so the `$expand` routes refuse that client
+`403` unless its other scopes (the umbrella, a wildcard or a correctly spelled
+ValueSet scope) admit it, which the warning says. **Deprecated:** starting with such a scope. From shn-gateway v2.0.0 the
+gateway will not start with one, as it already does not with a misspelled
+scope on another route's resource type.
 
 From shn-gateway v1.15.0, a provider's gateway serves PAS at each payer's base,
 `POST /pas/payer/{payer}/Claim/$submit` and
@@ -1322,6 +1402,10 @@ The main listener, on `HOST` and `PORT`:
 | `POST /Questionnaire/$next-question` | PA workstream | PA workstream |
 | `POST /dtr/payer/{payer}/{rest...}` | PA workstream | PA workstream |
 | `POST /dtr/fetch-server/{payer}/{line}/{tag}/Questionnaire/$next-question` | PA workstream | PA workstream |
+| `POST /dtr/payer/{payer}/ValueSet/$expand` | PA workstream, evolving | PA workstream |
+| `POST /ValueSet/$expand` | PA workstream, evolving | PA workstream |
+| `POST /dtr/payer/{payer}/Questionnaire/$log-questionnaire-errors` | PA workstream, evolving | PA workstream |
+| `POST /Questionnaire/$log-questionnaire-errors` | PA workstream, evolving | PA workstream |
 | `POST /Claim/$submit` | PA workstream | PA workstream |
 | `POST /Claim/$inquire` | PA workstream | PA workstream |
 | `POST /pas/payer/{payer}/Claim/$submit` | PA workstream | PA workstream |
@@ -1430,7 +1514,43 @@ evolving), at every conformance level:
   (`Prefer`, shn-sdk v1.17.0), and refuses one a frame cannot carry `400` on message
   `integrity`, nothing sent; the notifier's gateway sends it on the interaction's own forward,
   never on its own read, and refuses `400` on message `integrity`, nothing sent, a framed
-  `Prefer` that is not exactly one return preference, and one on any other leg.
+  `Prefer` that is not exactly one return preference, and, before v1.19.0, one on any other
+  leg. From v1.19.0 a `Prefer` framed on another leg is the requester's preference, carried
+  on that leg's forward (A request's preferences and an answer's edit signal, below).
+
+### A request's preferences and an answer's edit signal
+
+From v1.19.0, at every conformance level, a payer's and a provider's gateway each declares
+`v1hdr` (participant protocol §6.3):
+- as requester, it frames its system's `Prefer` as sent, on every leg, only to a recipient
+  that declares `v1hdr`, never on a request it builds (a module ingress client's among them),
+  and records each preference it does not frame in `requestHeadersNotCarried`, never refusing
+  the request. Apart from a subscribe leg's own return preference and a `_format` inside a
+  query a leg carries, it frames no `Accept`, no `_format` and no `Prefer` stating `return`,
+  as a preference or as a parameter of one, on any leg (`answer-form-not-carried`): each asks for another form of the answer, which gateway code
+  reads on every leg but the PAS notification's content leg and a DTR client's ValueSet
+  `$expand` and error report, and not every reader refuses a
+  form it cannot read: some read nothing from it and say nothing. A `Prefer` stating
+  `respond-async`, the same way, is never framed (`answer-not-carried-async`);
+- as recipient, it sends a framed `Prefer` to its system on the leg's forward only, its
+  a `Prefer` a subscriber's channel names on a notification it delivers winning
+  (`recipient-configured`; `PAYER_DAVINCI_BACKEND_HEADERS` cannot set one); never a
+  framed `Accept`, `format` or `Prefer` stating `return` (`answer-form-not-carried`) or
+  `respond-async` (`answer-not-carried-async`); records each preference framed to it when it
+  answers a `2xx` from its own records without forwarding (`recipient-answered-from-records`);
+  and refuses `400` on message `integrity`, nothing sent, a framed `format` on a leg whose
+  frame carries its query, one that is not one query parameter value, and a framed `Prefer` or
+  `Accept` that is not an HTTP field value. A requester's gateway frames none of them, so each
+  refusal bites only a nonconforming gateway's frame, never a participant's request;
+- as the answering gateway, it frames `edited`, the registered edits its record names for a
+  `2xx` answer, only to a requester that declares `v1hdr`;
+- as the requester reading the answer, it names each stated edit in `X-SHN-Edited`, before its
+  own, by the name its registry holds or the id as stated, and records them
+  (`answerEditsStated`, `answerEditsUnregistered`); an `edited` that is not a list of tokens,
+  or is over 1024 bytes, is answered `502` on message `integrity`, the answer not read, and a
+  list of tokens it cannot read as edit ids (over `MaxFrameEdits`, an id form it does not know)
+  is disclosed as stated, in one value after its own, and counted (`answerEditsNotParsed`),
+  never refused.
 
 ### Native PAS response contract
 
@@ -2072,6 +2192,94 @@ a provider-data request carries"). A refusal answering another participant names
   answered, an error one also carries `X-SHN-Delivered: yes`.
 - No configuration or Go API changes.
 
+### The network's mark on its own refusals
+
+**Additive in v1.19.0.**
+
+- Every error answer a gateway builds itself for its participant's system,
+  on every route it mounts and at every conformance level, carries
+  `X-SHN-Refusal`, naming one mark from a closed set:
+  - the network rule it refused on: `authentication`, `authority`,
+    `consent`, `routing`, `replay`, `integrity`, `audit`, `fidelity`,
+    `conformance` or `limit`;
+  - `participant-system`: a participant's own system, the requester's or its
+    counterpart's, did not answer usably;
+  - `unreachable`: the network could not reach the next party (the Hub, the
+    Authorization Framework or the recipient's gateway) or got no answer from
+    it (none in time, or its connection failed after the request was sent),
+    or the recipient's gateway took no action because it does not know the
+    requester's gateway yet;
+  - `fault`: a network component that was reached failed itself, or refused
+    on no rule the mark can name.
+
+  The mark promises nothing about a retry: the status and `Retry-After` say
+  that.
+- The mark is the exchange record's outcome and rule, whether or not the
+  record is observed:
+  - a refusal is marked with its rule, and a refusal recorded on `other` is
+    marked `fault`;
+  - `upstream-error` is marked `participant-system`;
+  - `unreachable` is marked `unreachable`;
+  - `other` is marked `fault`.
+- An answer carried from a participant never carries the header: it is not
+  among the answer headers the network carries. A body naming the mark's
+  coding is carried as the participant sent it.
+- A refusal or failure of the counterpart's gateway, which the Hub delivers,
+  is marked by how that gateway answered the Hub:
+  - in its answer frame (the refusals it answers the leg with once it has
+    read the request, when it can send that frame): carried as that gateway
+    sent it, without the header;
+  - with a `4xx` (a refusal before that, a request it could not decrypt
+    among them): the requester's gateway answers `the recipient's gateway
+    refused the exchange (<status>)` and marks it `fault`, since the Hub
+    states no rule of it;
+  - with a `5xx` stating nothing the Hub reads: the requester's gateway
+    answers that the recipient may have received the request, and marks it
+    `participant-system`. A known limitation: the Hub cannot tell that
+    gateway's own refusal or failure, its refusal of an answer it cannot
+    send among them, from its system's, so both are marked
+    `participant-system`;
+  - with its `502` stating that it refused to send its system's answer after
+    its system answered: marked with the rule that gateway attests, which the
+    Hub relays; `fault` when it attests none, or `fidelity`, whose stage the
+    Hub's answer does not carry;
+  - with its `503` stating that it took no action: `routing` when it had no
+    room for the envelope, and `unreachable` when it does not know the
+    requester's gateway yet;
+  - with no answer the Hub could read: `unreachable` when it could not be
+    reached, none came in time or the connection failed after the request
+    was sent, and `fault` when its answer could not be read.
+
+  A refusal the Hub makes itself after forwarding (of an answer it could not
+  carry, or for an audit record it could not append) is marked with the
+  Hub's rule, whatever that gateway answered. An answer from a proxy or load
+  balancer in front of that gateway, which the Hub cannot tell from that
+  gateway's, is marked as if that gateway gave it: a known limitation, under
+  which a `5xx` such a proxy answers while that gateway is down is marked
+  `participant-system`, not `unreachable`.
+- A request no route takes (a path nothing mounts, or a method the path's
+  routes do not take) is answered by the HTTP server's own `404` or `405`,
+  which carries no mark: no exchange is made, and no counterpart's answer is
+  carried there. From shn-gateway v1.20.0 both are marked `routing`, their
+  status and text answer kept.
+- Where a route that keeps an exchange record answers an `OperationOutcome`
+  (the FHIR operation routes, and a FHIR read's or search's `404`), its first
+  issue names the mark in `details`, as a coding with system
+  `tag:smarthealthnetwork.org,2026:network/refusal`, ahead of the delivery
+  coding when one is stated.
+- On every other route, the body and its content type are unchanged, and the
+  header alone marks the answer. These routes are the CDS Hooks route, the
+  discovery and configuration documents, the token endpoint and the
+  `/scenario` routes.
+- **Deprecated:** the CDS Hooks route's JSON error body (its `error` member,
+  and the problem details members after it). From shn-gateway v2.0.0 that
+  route answers an `OperationOutcome` in `application/json`, carrying the
+  mark's coding and the delivery coding (CRD hook-10). Until then its body is
+  as described above.
+- Statuses and texts are unchanged. The refusals whose recorded rule changes
+  are listed in the changelog.
+- No configuration or Go API changes.
+
 ### Amendments a provider's gateway builds, after a payer's 409
 
 **Evolving (v1.0):** amendments the gateway builds, and their re-send, are
@@ -2530,6 +2738,8 @@ value of the third or the fourth table.
 | `cdex-notify-ingress` | PA workstream, evolving | PA workstream |
 | `pas-subscription-ingress` | PA workstream, evolving | PA workstream |
 | `pas-notify-ingress` | PA workstream, evolving | PA workstream |
+| `dtr-expand-ingress` | PA workstream, evolving | PA workstream |
+| `dtr-error-log-ingress` | PA workstream, evolving | PA workstream |
 | `federated-query-ingress` | FQS workstream | FQS workstream |
 
 | Item | Class | Owner |
@@ -2804,6 +3014,10 @@ classify is written as `other`.
 | `answerEdits` | core | core |
 | `editsNotMade` | core | core |
 | `answerHeadersNotCarried` | core | core |
+| `requestHeadersNotCarried` | core | core |
+| `answerEditsStated` | core | core |
+| `answerEditsUnregistered` | core | core |
+| `answerEditsNotParsed` | core | core |
 | `readsFailed` | monitoring | core |
 | `hubDelivered` | core | core |
 | `requesterBinding.binding` | core | core |
@@ -2815,6 +3029,7 @@ classify is written as `other`.
 | `requesterBinding.notSent` | core | core |
 | `requesterBinding.resent` | core | core |
 | `requesterBinding.resentConnection` | core | core |
+| `issuerMatch` | PA workstream | PA workstream |
 
 | Item | Class | Owner |
 |---|---|---|
@@ -2834,6 +3049,7 @@ classify is written as `other`.
 | `requesterBinding.outcome` | core | core |
 | `requesterBinding.unbound` | core | core |
 | `requesterBinding.notSent` | core | core |
+| `issuerMatch` | PA workstream | PA workstream |
 
 ### Access lines
 
@@ -2967,8 +3183,11 @@ classify is written as `other`.
   service listing. `Backend` is the call the answer came from: the operation
   forwarded to the participant's system, or, where none was, the last read; a
   read after the operation (a check of its answer) is counted but does not
-  replace it. An answer is `malformed` only when this gateway cannot read it;
-  a readable answer a check found fault with keeps no class. At `none`, where
+  replace it. From v1.19.0, a CRD request answered with a failed read of the
+  CDS service listing that another request made has that read's class as its
+  `Backend`, with status 0 and no latency, and counts no call for it. An
+  answer is `malformed` only when this gateway cannot read it; a readable
+  answer a check found fault with keeps no class. At `none`, where
   no conformance check runs, an answer is `malformed` only when the gateway
   itself could not read it: one repeating a member name (the network's own
   rule), the CDS service listing, a system-of-record read the connector
@@ -3292,7 +3511,7 @@ coding), and the headers and endpoints of optional diagnostic collection.
 Of the leg types, `coverage-eligibility` and `patient-dtr` (`PA workstream,
 evolving`) and `federated-query` (`FQS workstream`) are evolving at v1.0, and
 the CDex legs (`PA workstream, evolving`, from v1.1.0 `cdex-attachment-submit`,
-from v1.5.0 `cdex-attachment-request`, from v1.12.0 `cdex-task-status` and from v1.13.0 `cdex-task-subscribe` and `cdex-task-signal`), and the PAS topic Subscription's legs (`PA workstream, evolving`, from v1.16.0 `pas-subscription-subscribe`, `pas-subscription-signal` and `pas-subscription-notify`) are evolving when they ship: a minor gateway release may change how the gateway
+from v1.5.0 `cdex-attachment-request`, from v1.12.0 `cdex-task-status` and from v1.13.0 `cdex-task-subscribe` and `cdex-task-signal`), the PAS topic Subscription's legs (`PA workstream, evolving`, from v1.16.0 `pas-subscription-subscribe`, `pas-subscription-signal` and `pas-subscription-notify`), and a DTR client's ValueSet expansion and questionnaire error report (`PA workstream, evolving`, from v1.19.0 `dtr-valueset-expand` and `dtr-questionnaire-error-log`) are evolving when they ship: a minor gateway release may change how the gateway
 carries them. The wire protocol's own versioning still governs their names.
 
 | Item | Class | Owner |
@@ -3327,11 +3546,15 @@ carries them. The wire protocol's own versioning still governs their names.
 | `transactionType=pas-subscription-subscribe` | PA workstream, evolving | PA workstream |
 | `transactionType=pas-subscription-signal` | PA workstream, evolving | PA workstream |
 | `transactionType=pas-subscription-notify` | PA workstream, evolving | PA workstream |
+| `transactionType=dtr-valueset-expand` | PA workstream, evolving | PA workstream |
+| `transactionType=dtr-questionnaire-error-log` | PA workstream, evolving | PA workstream |
 | `transactionType=federated-query` | FQS workstream | FQS workstream |
 | `POST <authz>/authorize` | core | core |
 | `X-Hub-Assertion` | core | core |
 | `X-SHN-Delivered` | core | core |
 | `tag:smarthealthnetwork.org,2026:gateway/delivered` | core | core |
+| `X-SHN-Refusal` | core | core |
+| `tag:smarthealthnetwork.org,2026:network/refusal` | core | core |
 | `X-SHN-Not-Acted` | core | core |
 | `X-SHN-Leg-Id` | core | core |
 | `X-SHN-Edited` | core | core |

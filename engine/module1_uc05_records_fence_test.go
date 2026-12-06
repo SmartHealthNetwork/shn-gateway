@@ -222,6 +222,58 @@ func TestHandleUC05_AnotherPatientsReportAsEvidenceIsAFidelityRefusal(t *testing
 	}
 }
 
+// A report whose subject's reference names one type and resolves, by a
+// records entry's fullUrl, to another is no report the gateway can build
+// into its own message: the fidelity of SHN's own build, refused at every
+// level before anything is built. The subject names a Practitioner whose
+// entry holds the member's own Patient; or, as a list, the member and
+// Patient/someone-else, whose entry holds a Practitioner.
+func TestHandleUC05_ReportSubjectTypeContradictionIsAFidelityRefusal(t *testing.T) {
+	const route = "POST /scenario/uc05"
+	fac := "https://facility.example/fhir"
+	member := map[string]any{"resourceType": "Patient", "id": "fac-77",
+		"identifier": []any{map[string]any{"system": shnsdk.MemberSystem, "value": "MBR-UC05"}}}
+	for name, c := range map[string]struct {
+		subject any
+		fullURL string
+		entry   map[string]any
+	}{
+		"names a Practitioner, resolves to the member's Patient": {
+			map[string]any{"reference": fac + "/Practitioner/dr"}, fac + "/Practitioner/dr", member},
+		"a list naming the member and Patient/someone-else, which resolves to a Practitioner": {
+			[]any{map[string]any{"reference": "Patient/MBR-UC05"}, map[string]any{"reference": fac + "/Patient/someone-else"}},
+			fac + "/Patient/someone-else", map[string]any{"resourceType": "Practitioner", "id": "dr"}},
+	} {
+		for _, level := range allLevels {
+			t.Run(name+"/"+level.String(), func(t *testing.T) {
+				gw, stub := uc05Fixture(t, level, func(n int, p []byte) []byte {
+					if n != 1 {
+						return p
+					}
+					return withFacilityRecords(t, p, func(entries []any) []any {
+						facilityEntry(t, entries, "DiagnosticReport")["subject"] = c.subject
+						return append(entries, map[string]any{"fullUrl": c.fullURL, "resource": c.entry})
+					})
+				})
+				rec, recs := serveRecorded(t, gw, route, testRouteBody(gw, "/scenario/uc05", ""))
+				body := rec.Body.String()
+				if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "reference type contradicts its target") ||
+					!strings.Contains(body, "(fidelity of SHN's own build)") || strings.Contains(body, "someone-else") {
+					t.Fatalf("status %d: %s; want 422 fidelity, the reference type contradicting its target, naming no patient", rec.Code, body)
+				}
+				if legAttempted(stub.legTypes, "pas-claim-update") {
+					t.Fatalf("a claim update was sent with the report (legs: %v)", stub.legTypes)
+				}
+				r := onlyRecord(t, recs)
+				wantRefusal(t, r, http.StatusUnprocessableEntity, RefusedByProviderGateway, RefusalFidelity)
+				if r.RefusalStage != vocab.RefusalStageBuild {
+					t.Fatalf("stage %q, want %s", r.RefusalStage, vocab.RefusalStageBuild)
+				}
+			})
+		}
+	}
+}
+
 // withFacilityRecords edits the facility's records Bundle in a federated
 // answer: change gets the Bundle's entries and returns them.
 func withFacilityRecords(t *testing.T, payload []byte, change func([]any) []any) []byte {

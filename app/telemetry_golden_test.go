@@ -296,11 +296,11 @@ func TestEMFMetricCombinations_MON_R47(t *testing.T) {
 	}
 	// The most the exchange record's, conformance and in-flight metrics can
 	// write for one gateway, at today's lists in a release build: the
-	// exchange record's 559 series before the additions, and the additions'
-	// 689 (TestExchangeMetricBound and TestConformanceMetricBound drive them).
+	// exchange record's 621 series before the additions, and the additions'
+	// 721 (TestExchangeMetricBound and TestConformanceMetricBound drive them).
 	// The gateway's other EMF metrics have series of their own.
-	if !toyProfileBuild && exchangeSeriesBound+conformanceSeriesBound != 559+689 {
-		t.Errorf("the exchange, conformance and in-flight EMF series bound is %d, pinned %d", exchangeSeriesBound+conformanceSeriesBound, 559+689)
+	if !toyProfileBuild && exchangeSeriesBound+conformanceSeriesBound != 621+721 {
+		t.Errorf("the exchange, conformance and in-flight EMF series bound is %d, pinned %d", exchangeSeriesBound+conformanceSeriesBound, 621+721)
 	}
 }
 

@@ -43,17 +43,32 @@ func wantCarried(t *testing.T, body string, legs ...string) {
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {
 		t.Fatalf("answer %s is not JSON: %v", body, err)
 	}
-	text, yes := doc.Error, doc.Type == deliveredSystem+"/yes"
+	text, yes, states := doc.Error, doc.Type == deliveredSystem+"/yes", doc.Type != ""
 	if len(doc.Issue) > 0 {
+		// The first issue's details: the network's mark (markRefusal) may
+		// come first, then delivery's one coding (markDelivered).
 		is := doc.Issue[0]
 		text = is.Diagnostics
-		yes = is.Details != nil && len(is.Details.Coding) == 1 && is.Details.Coding[0].System == deliveredSystem && is.Details.Coding[0].Code == "yes"
+		if is.Details != nil {
+			var delivered []string
+			for i, c := range is.Details.Coding {
+				switch c.System {
+				case deliveredSystem:
+					delivered = append(delivered, c.Code)
+				case refusalSystem:
+					if i != 0 {
+						t.Fatalf("answer %s names the network's mark after another coding", body)
+					}
+				}
+			}
+			yes, states = len(delivered) == 1 && delivered[0] == "yes", len(delivered) > 0
+		}
 	}
 	wantCarriedText(t, text, legs...)
 	if len(legs) > 0 && !yes {
 		t.Fatalf("answer %s after the %v legs were carried does not state delivered yes", body, legs)
 	}
-	if len(legs) == 0 && (doc.Type != "" || len(doc.Issue) > 0 && doc.Issue[0].Details != nil) {
+	if len(legs) == 0 && states {
 		t.Fatalf("answer %s before any leg was sent states delivery", body)
 	}
 }

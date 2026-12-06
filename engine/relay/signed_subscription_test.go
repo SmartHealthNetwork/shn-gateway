@@ -100,7 +100,7 @@ func TestSignedContentSubscriptionRekeyExemption(t *testing.T) {
 	// Every other edit made by ApplyChanges is refused on the signed
 	// channel.endpoint and channel.header.
 	for _, id := range EditIDs() {
-		if _, exempt := signedExempt[id]; exempt || slices.Contains(TransformEditIDs(), id) || slices.Contains(headerEdits, id) || slices.Contains(queryEdits, id) {
+		if _, exempt := signedExempt[id]; exempt || slices.Contains(TransformEditIDs(), id) || slices.Contains(headerEdits, id) || slices.Contains(queryEdits, id) || slices.Contains(headerRemovals, id) {
 			continue
 		}
 		rows = append(rows, row{"other edit " + string(id) + " on the signed endpoint", withHeader, id, func(d *Document) []Op {

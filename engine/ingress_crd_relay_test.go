@@ -4,7 +4,6 @@ package engine
 
 import (
 	"bytes"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -180,14 +179,11 @@ func TestCRDIngress_RelaysExactly(t *testing.T) {
 			env := newInProcessExchange(t)
 			env.payerReturns(LegResult{Response: testResponse([]byte(r.answer))})
 			rec := ingressAt(t, env, "shn-order-select", conformantCRDRequest("MBR-COVERED"))
-			var body struct {
-				Error string `json:"error"`
-			}
-			_ = json.Unmarshal(rec.Body.Bytes(), &body)
-			want := strings.HasPrefix(body.Error, "payer CRD response is not a valid CDS Hooks response: ") && strings.Contains(body.Error, r.rule)
+			text := refusalText(t, rec)
+			want := strings.HasPrefix(text, "payer CRD response is not a valid CDS Hooks response: ") && strings.Contains(text, r.rule)
 			if r.rule == "response.json" {
 				// A repeated member name is named, with where, so the payer can fix it.
-				want = strings.HasPrefix(body.Error, `payer CRD response repeats the JSON member "cards" in the top-level object`)
+				want = strings.HasPrefix(text, `payer CRD response repeats the JSON member "cards" in the top-level object`)
 			}
 			if rec.Code != http.StatusBadGateway || !want {
 				t.Fatalf("EHR got %d %s", rec.Code, rec.Body.String())

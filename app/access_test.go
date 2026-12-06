@@ -564,3 +564,52 @@ func TestAccessLineFor_Method(t *testing.T) {
 		t.Fatalf("a record with no method rendered %s", b)
 	}
 }
+
+// A gateway booted with PAYER_DAVINCI_BACKEND_HEADERS naming a header it sets
+// itself prints the warning the upgrade note quotes, one line per dropped
+// name, counts only the headers it keeps, and sends a dropped one on no
+// request to its system.
+func TestBuild_BackendHeadersTheGatewaySetsAreDroppedWithABootWarning(t *testing.T) {
+	var mu sync.Mutex
+	var sent []http.Header
+	payerSystem := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		sent = append(sent, r.Header.Clone())
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"services":[{"id":"crd-select","hook":"order-select"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"cards":[]}`))
+	}))
+	defer payerSystem.Close()
+	b, stdout := buildPayerAt(t, payerSystem.URL, map[string]string{"PAYER_DAVINCI_BACKEND_HEADERS": "X-Route-Key: plan-7, Prefer: operators, x-shn-requester: operators"})
+	for _, name := range []string{"Prefer", "X-Shn-Requester"} {
+		want := "gateway: WARNING PAYER_DAVINCI_BACKEND_HEADERS names " + name + ", a header this gateway sets itself: it is dropped and never sent; a later major release refuses it\n"
+		if strings.Count(stdout, want) != 1 {
+			t.Errorf("boot prints the warning for %s other than one time:\n%s", name, stdout)
+		}
+	}
+	if !strings.Contains(stdout, "partner requests carry 1 fixed header(s) (PAYER_DAVINCI_BACKEND_HEADERS)") {
+		t.Errorf("boot does not count the kept header alone:\n%s", stdout)
+	}
+	if _, err := b.responder.Handle(context.Background(), "crd-order-select", "leg-0001", "", orderSelectHook); err != nil {
+		t.Fatalf("the hook was not carried: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sent) < 2 {
+		t.Fatalf("the payer's system got %d requests, want the listing read and the hook", len(sent))
+	}
+	for i, h := range sent {
+		if h.Get("X-Route-Key") != "plan-7" {
+			t.Errorf("request %d: the routing header is missing", i)
+		}
+		for field, values := range h {
+			if slices.Contains(values, "operators") {
+				t.Errorf("request %d: %s carried the configured value", i, field)
+			}
+		}
+	}
+}

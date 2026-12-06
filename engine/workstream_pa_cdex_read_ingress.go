@@ -261,6 +261,7 @@ func (g *Gateway) handleCDexMetadata(w http.ResponseWriter, _ *http.Request) {
 func (g *Gateway) handleCDexBaseMetadata(w http.ResponseWriter, r *http.Request) {
 	base, ok := g.cdexBaseOf(r)
 	if !ok {
+		exchangeOf(r.Context()).refusedFor(RefusalRouting, reasonCDexBaseUnknown)
 		writeJSON(&fhirOperationWriter{w}, http.StatusNotFound, notFoundOutcome(errCDexBaseUnknown))
 		return
 	}
@@ -289,6 +290,7 @@ func (g *Gateway) writeCDexMetadata(w http.ResponseWriter, base cdexBase) {
 // It is the plain base's document.
 func (g *Gateway) handleCDexBaseSmartConfig(w http.ResponseWriter, r *http.Request) {
 	if _, ok := g.cdexBaseOf(r); !ok {
+		exchangeOf(r.Context()).refusedFor(RefusalRouting, reasonCDexBaseUnknown)
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": errCDexBaseUnknown})
 		return
 	}

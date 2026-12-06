@@ -141,7 +141,7 @@ func TestTwinFenceCorpus(t *testing.T) {
 					t.Fatalf("unknown verdict %q", v.Expect)
 				}
 			case "inquiry-bind":
-				_, status, msg := readPASInquiryFacts(v.Bundle, func(string) bool { return true })
+				_, status, msg, _, _ := readPASInquiryFacts(v.Bundle, func(string) bool { return true })
 				switch v.Expect {
 				case "accept":
 					if status != 0 {

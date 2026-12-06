@@ -119,13 +119,21 @@ assert_effective_heap() {
 # IG_PACKAGES_DIR set, the build reads the IG packages from that directory (the
 # Dockerfile's igpackages build context) before the registry, and with
 # IG_PACKAGES_OFFLINE=1 it refuses the registry; either way each package is
-# checked against its pinned sha256.
+# checked against its pinned sha256. With SHN_TOMCAT_JARS_CONTEXT set to
+# tomcat-jars=docker-image://<image>@sha256:<digest>, the build reads the Tomcat
+# jars from that image instead of Maven Central; either way the backport checks
+# each jar against its pinned sha256.
 build_line() {
   local line="$1" image="$2" ig=()
   echo "building ${image} (SHN_IG_LINE=${line})..."
   BUILT+=("${image}")
   if [ -n "${IG_PACKAGES_DIR:-}" ]; then
     ig=(--build-context "igpackages=${IG_PACKAGES_DIR}")
+  fi
+  if [ -n "${SHN_TOMCAT_JARS_CONTEXT:-}" ]; then
+    [[ "${SHN_TOMCAT_JARS_CONTEXT}" =~ ^tomcat-jars=docker-image://[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] ||
+      { echo "SHN_TOMCAT_JARS_CONTEXT must be tomcat-jars=docker-image://<image>@sha256:<64 hex>" >&2; exit 2; }
+    ig+=(--build-context "${SHN_TOMCAT_JARS_CONTEXT}")
   fi
   docker build --build-arg "SHN_IG_LINE=${line}" --build-arg "IG_PACKAGES_OFFLINE=${IG_PACKAGES_OFFLINE:-}" \
     ${ig[@]+"${ig[@]}"} -t "${image}" "${DIR}"

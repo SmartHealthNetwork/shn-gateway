@@ -73,6 +73,15 @@ func pasLineParitySummary(t *testing.T, peerLines []string) string {
 					switch k {
 					case "Time", "Start", "CorrelationID", "Trace", "CallID", "Elapsed", "Duration", "LegID", "Ends", "RequestCiphertextHash", "ResponseCiphertextHash":
 						delete(y, k)
+					case "IssuerMatch":
+						// A field the record gained after the pinned summaries
+						// (a plain DTR base's routing), which a PAS submit
+						// never sets: absent from the summary unless set.
+						if v == "" {
+							delete(y, k)
+						} else {
+							y[k] = walk(v)
+						}
 					default:
 						y[k] = walk(v)
 					}
@@ -131,9 +140,12 @@ func TestPAS_TheLineHandedToOriginateLegLeavesTheSameState(t *testing.T) {
 // pasLineParityWant is each summary's sha256 on the commit before the line
 // was handed on, and on main, which agree: the request the payer receives
 // names pa.pas@2.0 in both (the shared line; this gateway's own, carried).
+// The record's fields for a request's preferences not carried and an answer's
+// stated edits (empty here) are part of each summary; without them the sums
+// are the ones before those fields (1c11795b..., 7415da60...).
 var pasLineParityWant = map[string]string{
-	"a shared line":  "1c11795b724c815dc78660fb51326c4bd034cde419166ad1780af98de77144f7",
-	"no shared line": "7415da60ffb549def68057f397c3341a6d602ff6048af22ebd91e9832f237d6b",
+	"a shared line":  "d278bdd8b9cacf7af9f9fe27c5ac1512140f7e694876ae1b5b39b26585f55f4f",
+	"no shared line": "83ef1a2821cce3562a705ffdcacfb9a5685cfb293be4790d65b0ffea014434f0",
 }
 
 // pasLineEventLog is the observer events a gateway emits, held under a lock: the

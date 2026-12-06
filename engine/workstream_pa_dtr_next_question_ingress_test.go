@@ -1236,3 +1236,62 @@ func TestProviderIngressStatement_QuestionnaireOperationsAreTheMountedRoutes(t *
 		}
 	}
 }
+
+// The provider ingress CapabilityStatement (GET /metadata) documents
+// $next-question as the ingress routes it: a round sent to the plain endpoint
+// with no address the gateway re-keyed goes to the payer whose questionnaire
+// package, carried by this gateway, issued the Questionnaire it names, and is
+// refused only when no one payer did (the routing the gateway has done since
+// shn-gateway v1.18.0). The text comes from the pinned shn-sdk; v1.19.0's said
+// such a round was refused, so this row fails on a pin that still says so.
+func TestProviderIngressStatement_NextQuestionDocStatesIssuerRouting(t *testing.T) {
+	_, pub := newTestClientKey(t)
+	g := gatewayWithAuth(t, "br-provider", pub)
+	rr := httptest.NewRecorder()
+	g.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metadata", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /metadata: want 200, got %d %s", rr.Code, rr.Body)
+	}
+	var cs struct {
+		Rest []struct {
+			Resource []struct {
+				Type      string `json:"type"`
+				Operation []struct {
+					Name          string `json:"name"`
+					Documentation string `json:"documentation"`
+				} `json:"operation"`
+			} `json:"resource"`
+		} `json:"rest"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &cs); err != nil {
+		t.Fatal(err)
+	}
+	var docs []string
+	for _, rest := range cs.Rest {
+		for _, res := range rest.Resource {
+			if res.Type != "Questionnaire" {
+				continue
+			}
+			for _, op := range res.Operation {
+				if op.Name == "next-question" {
+					docs = append(docs, op.Documentation)
+				}
+			}
+		}
+	}
+	if len(docs) != 1 {
+		t.Fatalf("the statement states $next-question %d times, want 1", len(docs))
+	}
+	doc := docs[0]
+	for _, want := range []string{
+		"A round sent here that carries no such address is routed to the payer whose questionnaire package, carried by this gateway, issued the Questionnaire it names, and refused when no one payer did.",
+		"A round carrying more than one distinct address is refused.",
+	} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("$next-question documentation lacks %q:\n%s", want, doc)
+		}
+	}
+	if strings.Contains(doc, "refused when it carries no such address") {
+		t.Errorf("$next-question documentation still says a round with no address is refused:\n%s", doc)
+	}
+}

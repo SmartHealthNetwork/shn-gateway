@@ -58,8 +58,8 @@ func WithCRDDispatchService(serviceID string) NativeOption {
 
 // forwardCRD sends a CDS Hooks request to the partner service chosen by its hook,
 // exactly as the network carried it: the hook and every other byte are never
-// changed. The partner's answer is relayed exactly, with its
-// own media type, once it passes the CDS Hooks response rules at the served CRD
+// changed. The partner's answer is relayed exactly, or without its Location
+// (E-24), with its own media type, once it passes the CDS Hooks response rules at the served CRD
 // line; an answer that breaks one is refused (502) rather than repaired, and a
 // non-2xx answer is relayed as the partner's error.
 func (n *nativeResponder) forwardCRD(ctx context.Context, contract, leg string, in relay.Body) (LegResult, error) {
@@ -84,7 +84,11 @@ func (n *nativeResponder) forwardCRD(ctx context.Context, contract, leg string, 
 	if ct == "" {
 		ct = "application/json"
 	}
-	return LegResult{Response: relay.Exact(up.body, ct), AnswerStatus: up.status, AnswerHeaders: up.headers}, nil
+	relayed, err := relayedAnswer(up, ct)
+	if err != nil {
+		return LegResult{}, err
+	}
+	return LegResult{Response: relayed, AnswerStatus: up.status, AnswerHeaders: up.headers}, nil
 }
 
 // certifyCDSHooksAnswer applies the CDS Hooks response rules (and, at a CRD

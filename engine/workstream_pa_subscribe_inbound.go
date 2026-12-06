@@ -169,7 +169,7 @@ func (g *Gateway) handleSubscribeInbound(w http.ResponseWriter, r *http.Request,
 			for _, v := range disclosed {
 				h.Add(EditedHeader, v)
 			}
-			callCtx = withForwardHeaders(ctx, h)
+			callCtx = withForwardHeaders(callCtx, h)
 		}
 		up, bad, err := responder.sendVia(callCtx, sub.client, method, target.String(), target, p, leg.tx, "Subscription "+string(req.Interaction))
 		if err != nil {

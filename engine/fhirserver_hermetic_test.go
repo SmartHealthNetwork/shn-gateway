@@ -42,7 +42,12 @@ func TestMain(m *testing.M) {
 	// spread), so a row's timing is the schedule's; the spread rows set their
 	// own jitter.
 	certificationJitter = nil
+	unnamedRefusalSeen = noteUnnamedRefusal
 	code := m.Run()
+	if seen := takeUnnamedRefusals(); len(seen) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: refusals marked a fault because they named no rule (name the rule at the site, or list a deliberate one in unnamedRefusalsExpected):\n%s\n", strings.Join(seen, "\n"))
+		code = 1
+	}
 	if hits := takeLiveFHIRServer(); len(hits) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: a test read a fhirServer through the real network (give it a resolver and dial): %v\n", hits)
 		code = 1

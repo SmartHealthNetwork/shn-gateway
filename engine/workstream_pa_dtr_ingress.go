@@ -561,7 +561,9 @@ func (g *Gateway) finishDTRPackageRequest(ctx context.Context, out *dtrIngressRe
 		// finding is recorded once the request is routed (carriedFindings),
 		// as the CDS Hooks ingress records its fill findings.
 		if status != 0 {
-			if msg == fillFencedBinary || msg == fillFencedOtherPatient {
+			if isFillFenced(msg) {
+				// Read to be inserted: the fidelity of this gateway's edit.
+				recordAnotherPatients(ctx, true)
 				return status, msg
 			}
 			pol := g.conformance()
@@ -667,7 +669,7 @@ func (g *Gateway) obtainDTRCoverage(ctx context.Context, out *dtrIngressRequest,
 	}
 	if hook := g.enrichment(); hook != nil && sorID == out.member {
 		if s := search(hook.dtrCoverageFilters()...); s.Outcome == SearchOK {
-			coverage, status, msg := g.dtrRoutingCoverage(ctx, out, fence, s)
+			coverage, status, msg := g.dtrRoutingCoverage(ctx, out, fence, s, true)
 			if status != 0 {
 				return nil, nil, status, msg
 			}
@@ -687,13 +689,15 @@ func (g *Gateway) obtainDTRCoverage(ctx context.Context, out *dtrIngressRequest,
 		status, msg := coverageOmitted(s.Outcome)
 		// A system that cannot run the search names no payer: routing. One
 		// that answers it unreadably or out of bounds, or not at all, is its
-		// own failure, recorded as before.
+		// own failure, never a refusal.
 		if s.Outcome == SearchUnsupported {
 			exchangeOf(ctx).refusingFor(RefusalRouting, reasonCoverageNotSearchable)
+		} else {
+			exchangeOf(ctx).ownFailure()
 		}
 		return nil, nil, status, msg
 	}
-	coverage, status, msg := g.dtrRoutingCoverage(ctx, out, fence, s)
+	coverage, status, msg := g.dtrRoutingCoverage(ctx, out, fence, s, false)
 	if status != 0 {
 		return nil, nil, status, msg
 	}
@@ -705,7 +709,13 @@ func (g *Gateway) obtainDTRCoverage(ctx context.Context, out *dtrIngressRequest,
 // routingCoverageChoice picks, accepted only when they name one payer. Every
 // match is fenced; the records the search included are kept in out.obtained
 // for the payor lookup.
-func (g *Gateway) dtrRoutingCoverage(ctx context.Context, out *dtrIngressRequest, fence patientFence, s sorSearchset) ([]byte, int, string) {
+//
+// A match the fence refuses (another patient's Coverage) refuses the request
+// 502 at every level, recorded by what it is (recordAnotherPatients): the fidelity
+// of this gateway's own edit (E-04) when it is the Coverage to be appended
+// (appending, under enrichment: the first one chosen), else its system's own
+// failure.
+func (g *Gateway) dtrRoutingCoverage(ctx context.Context, out *dtrIngressRequest, fence patientFence, s sorSearchset, appending bool) ([]byte, int, string) {
 	out.coverageObtained = true
 	record := func(m searchMatch) []byte { return s.pages[m.page][m.start:m.end] }
 	for _, m := range s.includes {
@@ -713,14 +723,30 @@ func (g *Gateway) dtrRoutingCoverage(ctx context.Context, out *dtrIngressRequest
 	}
 	all := make([][]byte, 0, len(s.matches))
 	for _, m := range s.matches {
-		c := record(m)
-		if err := fence.check(c); err != nil {
+		all = append(all, record(m))
+	}
+	chosen := routingCoverageChoice(all)
+	// Only the first Coverage chosen is appended (appending), and it is
+	// fenced first, so another patient's Coverage the gateway would append
+	// is recorded as its edit's fidelity whatever the search's order: a
+	// fenced match that is any other was read only to route by.
+	order := make([]int, 0, len(all))
+	if appending && len(chosen) > 0 {
+		order = append(order, chosen[0])
+	}
+	for i := range all {
+		if len(order) == 0 || i != order[0] {
+			order = append(order, i)
+		}
+	}
+	for n, i := range order {
+		if err := fence.check(all[i]); err != nil {
+			recordAnotherPatients(ctx, appending && n == 0 && len(chosen) > 0)
 			return nil, http.StatusBadGateway, fillFencedOtherPatient
 		}
-		all = append(all, c)
 	}
 	var covs [][]byte
-	for _, i := range routingCoverageChoice(all) {
+	for _, i := range chosen {
 		covs = append(covs, all[i])
 	}
 	// Part of the request could not be read, or a resource it carries is not

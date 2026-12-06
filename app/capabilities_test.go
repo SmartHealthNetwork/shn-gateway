@@ -129,13 +129,17 @@ func TestDeclareCapabilities_SendsTheRolesLegsOnce(t *testing.T) {
 // operationSubpath and restores the address (E-13), so a provider's gateway
 // re-keys toward it and sends it rounds. A provider's gateway that takes the
 // payer's attachment request (PROVIDER_CDEX_TASK_URL) declares cdexloc, since
-// it frames the Task's location for the payer's gateway to write (E-16); one
-// that does not take it, or a gateway of another role, declares none of its
-// own: its declaration carries no requestFrames, so its registration's set
-// stands, as before.
+// it frames the Task's location for the payer's gateway to write (E-16). A
+// payer's and every provider's gateway declares v1hdr: it reads a request's
+// preferences and an answer's edit signal, so a provider's gateway receives
+// the edits made on each answer to its requests whatever else it configures
+// (TestRequestFramesV1HdrProviderWithNoTaskReceivesEdited, in the engine). A
+// gateway of another role declares none of its own: its declaration carries
+// no requestFrames, so its registration's set stands, as before.
 func TestDeclareCapabilities_APayerDeclaresItsRequestFrames(t *testing.T) {
-	want := append(shnsdk.SupportedRequestFrames(), shnsdk.RequestFrameV1OpSub)
-	located := append(shnsdk.SupportedRequestFrames(), shnsdk.RequestFrameCDexLoc)
+	want := append(shnsdk.SupportedRequestFrames(), shnsdk.RequestFrameV1OpSub, shnsdk.RequestFrameV1Hdr)
+	located := append(shnsdk.SupportedRequestFrames(), shnsdk.RequestFrameCDexLoc, shnsdk.RequestFrameV1Hdr)
+	provider := append(shnsdk.SupportedRequestFrames(), shnsdk.RequestFrameV1Hdr)
 	for _, c := range []struct {
 		name   string
 		cfg    config
@@ -143,7 +147,7 @@ func TestDeclareCapabilities_APayerDeclaresItsRequestFrames(t *testing.T) {
 	}{
 		{"payer", config{Role: "payer"}, want},
 		{"payer with a Task URL", config{Role: "payer", ProviderCDexTaskURL: "https://provider.example/fhir/Task"}, want},
-		{"provider", config{Role: "provider"}, nil},
+		{"provider", config{Role: "provider"}, provider},
 		{"provider taking the Task", config{Role: "provider", ProviderCDexTaskURL: "https://provider.example/fhir/Task"}, located},
 		{"facility with a Task URL", config{Role: "facility", ProviderCDexTaskURL: "https://provider.example/fhir/Task"}, nil},
 	} {
@@ -167,6 +171,11 @@ func TestDeclareCapabilities_APayerDeclaresItsRequestFrames(t *testing.T) {
 	}
 	if shnsdk.SupportsRequestFrameCDexLoc(capabilityDeclaration(config{Role: "provider"}).RequestFrames) {
 		t.Fatal("a provider that takes no Task declares cdexloc")
+	}
+	for _, cfg := range []config{{Role: "payer"}, {Role: "provider"}, {Role: "provider", ProviderCDexTaskURL: "https://provider.example/fhir/Task"}} {
+		if !shnsdk.SupportsRequestFrameV1Hdr(capabilityDeclaration(cfg).RequestFrames) {
+			t.Fatalf("a %s declaration (Task URL %q) lacks v1hdr", cfg.Role, cfg.ProviderCDexTaskURL)
+		}
 	}
 }
 

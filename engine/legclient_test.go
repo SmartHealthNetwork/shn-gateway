@@ -107,6 +107,7 @@ func TestModuleOneReachesItsLegsOnlyThroughTheLegClient(t *testing.T) {
 		"workstream_pa_ingress.go:handleCRDIngress":                           1,
 		"workstream_pa_ingress.go:handleDTRIngress":                           1,
 		"workstream_pa_dtr_next_question_ingress.go:forwardNextQuestionRound": 1,
+		"workstream_pa_dtr_terminology.go:forwardDTRCanonicalCall":            1,
 		"workstream_pa_ingress.go:handlePASIngress":                           1,
 		"workstream_pa_inquire.go:handlePASInquireIngress":                    1,
 		"workstream_pa_cdex.go:handleCDexSubmitIngress":                       1,

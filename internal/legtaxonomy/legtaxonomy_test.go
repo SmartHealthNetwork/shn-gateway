@@ -122,8 +122,9 @@ func TestParse_ReadsASubjectFromTheAnswer(t *testing.T) {
 // TestParse_ReadsASubjectOfNone: a leg flagged subject none parses, and only
 // that leg reports it; it does not read as a leg whose patient comes from the
 // answer. The shipped taxonomy flags the payer's subscription to its CDex
-// Tasks' changes and the provider's notification of them, and the
-// provider's subscription to the PAS topic, alone.
+// Tasks' changes and the provider's notification of them, the provider's
+// subscription to the PAS topic and the payer's notification on it, and a DTR
+// client's ValueSet $expand and questionnaire error report, alone.
 func TestParse_ReadsASubjectOfNone(t *testing.T) {
 	var shipped []string
 	for _, l := range PA().Legs {
@@ -131,7 +132,7 @@ func TestParse_ReadsASubjectOfNone(t *testing.T) {
 			shipped = append(shipped, l.TransactionType)
 		}
 	}
-	if want := []string{"cdex-task-subscribe", "cdex-task-signal", "pas-subscription-subscribe", "pas-subscription-signal"}; !slices.Equal(shipped, want) {
+	if want := []string{"cdex-task-subscribe", "cdex-task-signal", "pas-subscription-subscribe", "pas-subscription-signal", "dtr-valueset-expand", "dtr-questionnaire-error-log"}; !slices.Equal(shipped, want) {
 		t.Fatalf("the shipped taxonomy flags %v subject none, want %v", shipped, want)
 	}
 	valid, err := json.Marshal(PA())

@@ -556,3 +556,167 @@ func TestPatientFence_CheckEntries(t *testing.T) {
 		t.Fatal("a named report about another patient passed beside one about the member")
 	}
 }
+
+// typedRefBundle is a searchset: an Appointment whose actors are the bound
+// patient and actor2, and an entry at fullURL holding other.
+func typedRefBundle(actor2, declared, fullURL, other string) string {
+	typ := ""
+	if declared != "" {
+		typ = `,"type":"` + declared + `"`
+	}
+	return `{"resourceType":"Bundle","type":"searchset","entry":[` +
+		`{"resource":{"resourceType":"Appointment","id":"a","status":"booked","participant":[` +
+		`{"actor":{"reference":"Patient/p1"},"status":"accepted"},` +
+		`{"actor":{"reference":"` + actor2 + `"` + typ + `},"status":"accepted"}]}},` +
+		`{"fullUrl":"` + fullURL + `","resource":` + other + `}]}`
+}
+
+const typedRefPractitioner = `{"resourceType":"Practitioner","id":"dr"}`
+
+// typedRefFences are the fences the gateway builds: with the system's base
+// (the CRD ingress), for a prefetch value, with no base (the DTR routes, the
+// facility's records), and over a facility's disclosed records.
+func typedRefFences() map[string]patientFence {
+	noBases := newPatientFence("urn:shn:member", "MBR-1", nil, "p1", "MBR-1")
+	return map[string]patientFence{
+		"with a base": testFence(), "prefetch": testFence().forPrefetch(),
+		"no base": noBases, "records": noBases.withoutParties(),
+	}
+}
+
+// A reference's structural signals must agree: the type its own text names
+// (relative, absolute on a base, or on another server), the type it declares,
+// and the resourceType of the target it resolves to; and the id its text
+// names and the target's id. A reference that names Patient/p2 and resolves,
+// by a Bundle entry's fullUrl, to a Practitioner or to Patient p1 (or names a
+// Practitioner and resolves to a Patient) is refused under every fence, never
+// read as its target alone; a Provenance target resolved by a Bundle entry's
+// fullUrl is held to the same, its declared type too. A
+// urn:uuid: or #id reference names no type and no id.
+func TestPatientFence_ReferenceTypeAgreesWithItsTarget(t *testing.T) {
+	const contradicts = fenceTypeContradiction
+	elsewhere := "https://elsewhere.example/fhir"
+	refused := map[string]struct{ value, reason string }{
+		"names Patient/p2 on the base, resolves to a Practitioner": {
+			typedRefBundle(fenceBase+"/Patient/p2", "", fenceBase+"/Patient/p2", typedRefPractitioner), contradicts},
+		"names Patient/p2 on another server, resolves to a Practitioner": {
+			typedRefBundle(elsewhere+"/Patient/p2", "", elsewhere+"/Patient/p2", typedRefPractitioner), contradicts},
+		"names Patient/p2 relative, a fullUrl Patient/p2 holds a Practitioner": {
+			typedRefBundle("Patient/p2", "", "Patient/p2", typedRefPractitioner), contradicts},
+		"names a version of Patient/p2, resolves to a Practitioner": {
+			typedRefBundle(fenceBase+"/Patient/p2/_history/1", "", fenceBase+"/Patient/p2/_history/1", typedRefPractitioner), contradicts},
+		"names a Practitioner, resolves to the bound Patient": {
+			`{"resourceType":"Bundle","type":"searchset","entry":[{"resource":{"resourceType":"Observation","id":"o","status":"final","code":{"text":"x"},"subject":{"reference":"` + fenceBase + `/Practitioner/dr"}}},` +
+				`{"fullUrl":"` + fenceBase + `/Practitioner/dr","resource":{"resourceType":"Patient","id":"p1"}}]}`, contradicts},
+		"an array at a single-reference path, one element contradicting": {
+			`{"resourceType":"Bundle","type":"searchset","entry":[{"resource":{"resourceType":"Observation","id":"o","status":"final","code":{"text":"x"},"subject":[{"reference":"Patient/p1"},{"reference":"` + fenceBase + `/Patient/p2"}]}},` +
+				`{"fullUrl":"` + fenceBase + `/Patient/p2","resource":` + typedRefPractitioner + `}]}`, contradicts},
+		"a Provenance target naming an Observation that resolves to a Coverage": {
+			`{"resourceType":"Bundle","type":"collection","entry":[` +
+				`{"fullUrl":"` + fenceBase + `/Observation/o","resource":{"resourceType":"Coverage","id":"c","beneficiary":{"reference":"Patient/p1"}}},` +
+				`{"resource":{"resourceType":"Provenance","id":"pv","target":[{"reference":"` + fenceBase + `/Observation/o"}]}}]}`, "target type contradicts its target"},
+		"a Provenance target declaring an Organization that resolves to a Coverage": {
+			`{"resourceType":"Bundle","type":"collection","entry":[` +
+				`{"fullUrl":"urn:uuid:55555555-5555-5555-5555-555555555555","resource":{"resourceType":"Coverage","id":"c","beneficiary":{"reference":"Patient/p1"}}},` +
+				`{"resource":{"resourceType":"Provenance","id":"pv","target":[{"reference":"urn:uuid:55555555-5555-5555-5555-555555555555","type":"Organization"}]}}]}`, "target type contradicts its target"},
+		// The id its text names must be the target's (fenceIDContradiction):
+		// a reference naming another patient that resolves to the bound
+		// Patient, on each form a text names an id in, the reverse, and a
+		// target with no id.
+		"names Patient/p2 on the base, resolves to the bound Patient p1": {
+			typedRefBundle(fenceBase+"/Patient/p2", "", fenceBase+"/Patient/p2", `{"resourceType":"Patient","id":"p1"}`), fenceIDContradiction},
+		"names Patient/p2 on another server, resolves to the bound Patient p1": {
+			typedRefBundle(elsewhere+"/Patient/p2", "", elsewhere+"/Patient/p2", `{"resourceType":"Patient","id":"p1"}`), fenceIDContradiction},
+		"names Patient/p2 relative, a fullUrl Patient/p2 holds the bound Patient p1": {
+			typedRefBundle("Patient/p2", "", "Patient/p2", `{"resourceType":"Patient","id":"p1"}`), fenceIDContradiction},
+		"names a version of Patient/p2, resolves to the bound Patient p1": {
+			typedRefBundle(fenceBase+"/Patient/p2/_history/1", "", fenceBase+"/Patient/p2/_history/1", `{"resourceType":"Patient","id":"p1"}`), fenceIDContradiction},
+		"names the bound Patient p1, resolves to Patient p2": {
+			typedRefBundle(fenceBase+"/Patient/p1", "", fenceBase+"/Patient/p1", `{"resourceType":"Patient","id":"p2"}`), fenceIDContradiction},
+		"names Practitioner/dr, resolves to a Practitioner with another id": {
+			typedRefBundle(fenceBase+"/Practitioner/dr", "", fenceBase+"/Practitioner/dr", `{"resourceType":"Practitioner","id":"nurse"}`), fenceIDContradiction},
+		"names Practitioner/dr, resolves to a Practitioner with no id": {
+			typedRefBundle(fenceBase+"/Practitioner/dr", "", fenceBase+"/Practitioner/dr", `{"resourceType":"Practitioner"}`), fenceIDContradiction},
+		"a Provenance target naming Coverage/c that resolves to Coverage/other": {
+			`{"resourceType":"Bundle","type":"collection","entry":[` +
+				`{"fullUrl":"` + fenceBase + `/Coverage/c","resource":{"resourceType":"Coverage","id":"other","beneficiary":{"reference":"Patient/p1"}}},` +
+				`{"resource":{"resourceType":"Provenance","id":"pv","target":[{"reference":"` + fenceBase + `/Coverage/c"}]}}]}`, "target id contradicts its target"},
+		// The controls, refused before too: a declared type that contradicts
+		// the target; a reference naming a Practitioner whose entry is another
+		// patient (before, as another patient; now, the contradiction is
+		// read first); and a Patient reference no entry resolves.
+		"declares Patient, resolves to a Practitioner": {
+			typedRefBundle(fenceBase+"/Patient/p2", "Patient", fenceBase+"/Patient/p2", typedRefPractitioner), contradicts},
+		"names a Practitioner, resolves to another Patient": {
+			typedRefBundle(fenceBase+"/Practitioner/dr", "", fenceBase+"/Practitioner/dr", `{"resourceType":"Patient","id":"p2"}`), contradicts},
+		"names Patient/p2, no entry has that fullUrl": {
+			typedRefBundle("Patient/p2", "", fenceBase+"/Practitioner/dr", typedRefPractitioner), fenceAnotherPatientReference},
+	}
+	allowed := map[string]string{
+		"names a Practitioner on the base, resolves to it":       typedRefBundle(fenceBase+"/Practitioner/dr", "", fenceBase+"/Practitioner/dr", typedRefPractitioner),
+		"names a Practitioner on another server, resolves to it": typedRefBundle(elsewhere+"/Practitioner/dr", "Practitioner", elsewhere+"/Practitioner/dr", typedRefPractitioner),
+		// A path segment that is no R4 resource type names no resource: the
+		// reference is read as the entry it resolves to.
+		"a fullUrl whose segments name no R4 type, resolves to a Practitioner":   typedRefBundle(fenceBase+"/Documents/dr", "", fenceBase+"/Documents/dr", typedRefPractitioner),
+		"another server's fullUrl naming no R4 type, resolves to a Practitioner": typedRefBundle(elsewhere+"/Documents/dr", "", elsewhere+"/Documents/dr", typedRefPractitioner),
+		"a urn:uuid: names no type, resolves to a Practitioner":                  typedRefBundle("urn:uuid:11111111-1111-1111-1111-111111111111", "", "urn:uuid:11111111-1111-1111-1111-111111111111", typedRefPractitioner),
+		"names the bound Patient, resolves to it": `{"resourceType":"Bundle","type":"searchset","entry":[{"resource":{"resourceType":"Observation","id":"o","status":"final","code":{"text":"x"},"subject":{"reference":"` + fenceBase + `/Patient/p1/_history/2"}}},` +
+			`{"fullUrl":"` + fenceBase + `/Patient/p1/_history/2","resource":{"resourceType":"Patient","id":"p1"}}]}`,
+		"a Provenance target naming its own type": `{"resourceType":"Bundle","type":"collection","entry":[` +
+			`{"fullUrl":"` + fenceBase + `/Coverage/c","resource":{"resourceType":"Coverage","id":"c","beneficiary":{"reference":"Patient/p1"}}},` +
+			`{"resource":{"resourceType":"Provenance","id":"pv","target":[{"reference":"` + fenceBase + `/Coverage/c"}]}}]}`,
+	}
+	for fname, f := range typedRefFences() {
+		for name, c := range refused {
+			t.Run(fname+"/refused/"+name, func(t *testing.T) {
+				err := f.check([]byte(c.value))
+				var ce *CompartmentError
+				if !errors.As(err, &ce) || ce.Reason != c.reason {
+					t.Fatalf("got %v, want refused: %s", err, c.reason)
+				}
+			})
+		}
+		for name, value := range allowed {
+			t.Run(fname+"/allowed/"+name, func(t *testing.T) {
+				if err := f.check([]byte(value)); err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A reference that names, or may name, another patient is marked so on the
+// fence's refusal (CompartmentError.otherPatient), which its callers decide
+// by, never by the refusal's text: a Patient that is not the bound one, and a
+// contradiction whose text names another Patient or whose target is another
+// Patient. A contradiction whose every Patient signal is the bound patient,
+// one whose only Patient signal is a declared type (which names no id), one
+// between other types, and a reference that cannot be resolved, are not.
+func TestPatientFence_MarksARefusalThatMayNameAnotherPatient(t *testing.T) {
+	for name, c := range map[string]struct {
+		value        string
+		otherPatient bool
+	}{
+		"another Patient, no entry":                        {typedRefBundle("Patient/p2", "", fenceBase+"/Practitioner/dr", typedRefPractitioner), true},
+		"names Patient/p2, resolves to a Practitioner":     {typedRefBundle(fenceBase+"/Patient/p2", "", fenceBase+"/Patient/p2", typedRefPractitioner), true},
+		"names a Practitioner, resolves to Patient p2":     {typedRefBundle(fenceBase+"/Practitioner/dr", "", fenceBase+"/Practitioner/dr", `{"resourceType":"Patient","id":"p2"}`), true},
+		"names Patient/p2, resolves to the bound Patient":  {typedRefBundle(fenceBase+"/Patient/p2", "", fenceBase+"/Patient/p2", `{"resourceType":"Patient","id":"p1"}`), true},
+		"declares a Patient, resolves to a Practitioner":   {typedRefBundle("urn:uuid:11111111-1111-1111-1111-111111111111", "Patient", "urn:uuid:11111111-1111-1111-1111-111111111111", typedRefPractitioner), false},
+		"names a Practitioner, resolves to another one":    {typedRefBundle(fenceBase+"/Practitioner/dr", "", fenceBase+"/Practitioner/dr", `{"resourceType":"Practitioner","id":"nurse"}`), false},
+		"names the bound Patient, resolves to Patient p2":  {typedRefBundle(fenceBase+"/Patient/p1", "", fenceBase+"/Patient/p1", `{"resourceType":"Patient","id":"p2"}`), true},
+		"contained: declares a Patient, is a Practitioner": {`{"resourceType":"Bundle","type":"searchset","entry":[{"resource":{"resourceType":"Appointment","id":"a","status":"booked","contained":[{"resourceType":"Practitioner","id":"b"}],"participant":[{"actor":{"reference":"Patient/p1"},"status":"accepted"},{"actor":{"reference":"#b","type":"Patient"},"status":"accepted"}]}}]}`, false},
+		// Every Patient signal the bound patient: refused, not marked.
+		"names a Practitioner, resolves to the bound Patient":                     {typedRefBundle(fenceBase+"/Practitioner/dr", "", fenceBase+"/Practitioner/dr", `{"resourceType":"Patient","id":"p1"}`), false},
+		"declares a RelatedPerson, resolves to the bound Patient":                 {typedRefBundle("urn:uuid:33333333-3333-3333-3333-333333333333", "RelatedPerson", "urn:uuid:33333333-3333-3333-3333-333333333333", `{"resourceType":"Patient","id":"p1"}`), false},
+		"names the bound Patient, declares a RelatedPerson":                       {typedRefBundle(fenceBase+"/Patient/p1", "RelatedPerson", fenceBase+"/Patient/p1", `{"resourceType":"Patient","id":"p1"}`), false},
+		"contained: declares a RelatedPerson, is the bound Patient":               {`{"resourceType":"Bundle","type":"searchset","entry":[{"resource":{"resourceType":"Appointment","id":"a","status":"booked","contained":[{"resourceType":"Patient","id":"b","identifier":[{"system":"urn:shn:member","value":"MBR-1"}]}],"participant":[{"actor":{"reference":"Patient/p1"},"status":"accepted"},{"actor":{"reference":"#b","type":"RelatedPerson"},"status":"accepted"}]}}]}`, false},
+		"names the bound Patient, declares a Patient, resolves to a Practitioner": {typedRefBundle(fenceBase+"/Patient/p1", "Patient", fenceBase+"/Patient/p1", typedRefPractitioner), false},
+		"cannot be resolved": {typedRefBundle("urn:uuid:22222222-2222-2222-2222-222222222222", "", fenceBase+"/Practitioner/dr", typedRefPractitioner), false},
+	} {
+		var ce *CompartmentError
+		if err := testFence().check([]byte(c.value)); !errors.As(err, &ce) || ce.otherPatient != c.otherPatient {
+			t.Errorf("%s: got %v (otherPatient %v), want refused with otherPatient %v", name, err, ce != nil && ce.otherPatient, c.otherPatient)
+		}
+	}
+}

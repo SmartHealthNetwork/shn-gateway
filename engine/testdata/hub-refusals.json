@@ -1,0 +1,544 @@
+{
+  "about": "Every error the Hub's POST /route answers (internal/hubsvc, and internal/readiness in front of it), with what it states by structure beside its reason: outcome, refused_by and rule, from the exchange record's closed sets (gateway/recording). A rule left out of a refusal is unknown (other). $attested is the rule the recipient's gateway attested. Pinned on the gateway by TestHubRefusals_TheRecordReadsEachRow and on the Hub by test/invariants TestHubStatementsAreTheTable.",
+  "rows": [
+    {
+      "status": 413,
+      "reason": "request body too large",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "routing"
+      }
+    },
+    {
+      "status": 415,
+      "reason": "unsupported content coding",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "integrity"
+      }
+    },
+    {
+      "status": 400,
+      "reason": "read body failed",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "integrity"
+      }
+    },
+    {
+      "status": 503,
+      "reason": "large envelope budget exhausted",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "routing"
+      }
+    },
+    {
+      "status": 401,
+      "reason": "missing X-Holder-Assertion header",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authentication"
+      }
+    },
+    {
+      "status": 401,
+      "reason": "invalid X-Holder-Assertion encoding",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authentication"
+      }
+    },
+    {
+      "status": 401,
+      "reason": "invalid X-Holder-Assertion JSON",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authentication"
+      }
+    },
+    {
+      "status": 401,
+      "reason": "unknown sender",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authentication"
+      }
+    },
+    {
+      "status": 401,
+      "reason": "assertion verification failed",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authentication"
+      }
+    },
+    {
+      "status": 401,
+      "reason": "assertion holder id mismatch",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authentication"
+      }
+    },
+    {
+      "status": 400,
+      "reason": "decode envelope failed",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "integrity"
+      }
+    },
+    {
+      "status": 400,
+      "reason": "missing authority frame",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "integrity"
+      }
+    },
+    {
+      "status": 400,
+      "reason": "missing correlation id",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "integrity"
+      }
+    },
+    {
+      "status": 503,
+      "reason": "replay guard unavailable",
+      "delivered": "no",
+      "stated": {
+        "outcome": "other"
+      }
+    },
+    {
+      "status": 409,
+      "reason": "replay detected",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "replay"
+      }
+    },
+    {
+      "status": 400,
+      "reason": "stale or future timestamp",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "replay"
+      }
+    },
+    {
+      "status": 403,
+      "reason": "invalid authz token",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authority"
+      }
+    },
+    {
+      "status": 403,
+      "reason": "authz token verification failed",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authority"
+      }
+    },
+    {
+      "status": 403,
+      "reason": "authz token's patient does not fit the leg",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authority"
+      }
+    },
+    {
+      "status": 403,
+      "reason": "authz token's custodian is not the recipient",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authority"
+      }
+    },
+    {
+      "status": 403,
+      "reason": "an involved patient's authz token names another custodian",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authority"
+      }
+    },
+    {
+      "status": 403,
+      "reason": "authz token names a custodian on a leg that is not consent-gated",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authority"
+      }
+    },
+    {
+      "status": 403,
+      "reason": "authz token names no custodian on a consent-gated leg",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authority"
+      }
+    },
+    {
+      "status": 403,
+      "reason": "an involved patient's authz token names no custodian on a consent-gated leg",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authority"
+      }
+    },
+    {
+      "status": 400,
+      "reason": "involved patients refused: example",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authority"
+      }
+    },
+    {
+      "status": 400,
+      "reason": "unknown transaction type",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "routing"
+      }
+    },
+    {
+      "status": 503,
+      "reason": "audit append failed",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "audit"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "payload hash mismatch",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "integrity"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "unknown recipient",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "routing"
+      }
+    },
+    {
+      "status": 422,
+      "reason": "the recipient cannot take example",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "routing"
+      }
+    },
+    {
+      "status": 422,
+      "reason": "the recipient does not take example",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "routing"
+      }
+    },
+    {
+      "status": 500,
+      "reason": "encode envelope failed",
+      "delivered": "no",
+      "stated": {
+        "outcome": "other"
+      }
+    },
+    {
+      "status": 500,
+      "reason": "transport assertion encoding failed",
+      "delivered": "no",
+      "stated": {
+        "outcome": "other"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "response body too large",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "limit"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "large envelope budget exhausted",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "limit"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "decode recipient response failed",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "integrity"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "response leg authorization failed",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authority"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "authz token's patient does not fit the leg",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "authority"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "unknown transaction type",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "integrity"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "response leg sender mismatch",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "integrity"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "response leg recipient mismatch",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "integrity"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "response leg transaction-type mismatch",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "integrity"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "response audit append failed",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "audit"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "audit append failed",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "audit"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "audit append failed",
+      "delivered": "unknown",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "audit"
+      }
+    },
+    {
+      "status": 500,
+      "reason": "encode response envelope failed",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "other"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "forward to recipient failed: the recipient's gateway refused its system's answer",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "recipient",
+        "rule": "$attested"
+      }
+    },
+    {
+      "status": 503,
+      "reason": "forward to recipient failed: the recipient's gateway has no room for this envelope and took no action; resend with a freshly sealed envelope",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "recipient",
+        "rule": "routing"
+      }
+    },
+    {
+      "status": 503,
+      "reason": "forward to recipient failed: the recipient does not know the sender yet and took no action; resend with a freshly sealed envelope",
+      "delivered": "no",
+      "stated": {
+        "outcome": "unreachable"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "forward to recipient failed: the recipient answered 503",
+      "delivered": "unknown",
+      "stated": {
+        "outcome": "upstream-error"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "forward to recipient failed: the recipient refused it (403)",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "recipient"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "forward to recipient failed: the recipient's answer could not be read",
+      "delivered": "yes",
+      "stated": {
+        "outcome": "other"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "forward to recipient failed: the recipient did not answer in time",
+      "delivered": "unknown",
+      "stated": {
+        "outcome": "unreachable"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "forward to recipient failed: the connection failed after the request was sent",
+      "delivered": "unknown",
+      "stated": {
+        "outcome": "unreachable"
+      }
+    },
+    {
+      "status": 502,
+      "reason": "forward to recipient failed: the recipient could not be reached",
+      "delivered": "no",
+      "stated": {
+        "outcome": "unreachable"
+      }
+    },
+    {
+      "status": 503,
+      "reason": "registry not yet loaded",
+      "delivered": "no",
+      "stated": {
+        "outcome": "refused",
+        "refused_by": "hub",
+        "rule": "routing"
+      }
+    }
+  ]
+}

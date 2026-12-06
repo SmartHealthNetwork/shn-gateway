@@ -214,7 +214,7 @@ func TestEntryParent_TheRequestGuards(t *testing.T) {
 					t.Fatal("the walk read the Coverage's party as another patient")
 				}
 				if fixture == "inquiry" {
-					if _, status, msg := readPASInquiryFacts(body, strict); status != 0 {
+					if _, status, msg, _, _ := readPASInquiryFacts(body, strict); status != 0 {
 						t.Fatalf("the inquiry bind refused: %d %s", status, msg)
 					}
 				}
@@ -230,7 +230,7 @@ func TestEntryParent_TheRequestGuards(t *testing.T) {
 					t.Fatal("the walk read no other patient")
 				}
 				if fixture == "inquiry" {
-					if _, status, _ := readPASInquiryFacts(body, strict); status != http.StatusForbidden {
+					if _, status, _, _, _ := readPASInquiryFacts(body, strict); status != http.StatusForbidden {
 						t.Fatalf("the inquiry bind answered %d, want 403", status)
 					}
 				}
@@ -245,11 +245,11 @@ func TestEntryParent_TheRequestGuards(t *testing.T) {
 func TestEntryParent_TheInquiryMembersBind(t *testing.T) {
 	strict := func(string) bool { return true }
 	body, _ := withEntryParent(t, inquiryBundle("MBR-COVERED", "", "TRN-1", "72148"), entryParent{})
-	if _, status, msg := readPASInquiryFacts(body, strict); status != http.StatusForbidden || msg != "inconsistent patient in PAS inquiry" {
+	if _, status, msg, _, _ := readPASInquiryFacts(body, strict); status != http.StatusForbidden || msg != "inconsistent patient in PAS inquiry" {
 		t.Fatalf("an unnamed Patient entry: %d %s", status, msg)
 	}
 	named, _ := withEntryParent(t, inquiryBundle("MBR-COVERED", "", "TRN-1", "72148"), entryParent{ref: byFullURL})
-	if _, status, msg := readPASInquiryFacts(named, strict); status != 0 {
+	if _, status, msg, _, _ := readPASInquiryFacts(named, strict); status != 0 {
 		t.Fatalf("the Coverage's party: %d %s", status, msg)
 	}
 }

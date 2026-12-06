@@ -271,6 +271,9 @@ func (failingIssuers) RecordDTRIssuers([]DTRIssuerKey, DTRIssuerRecord) error {
 func (failingIssuers) LookupDTRIssuer(DTRIssuerKey) (DTRIssuerRecord, DTRIssuerLookup, error) {
 	return DTRIssuerRecord{}, DTRIssuerNone, errIssuerStoreDown
 }
+func (failingIssuers) LookupDTRIssuerURL(string) (DTRIssuerRecord, DTRIssuerLookup, error) {
+	return DTRIssuerRecord{}, DTRIssuerNone, errIssuerStoreDown
+}
 
 // roundOfCanonicals is a round whose contained Questionnaires name n distinct
 // canonicals: issuerQ at version "1", then n-1 others.
@@ -303,6 +306,10 @@ func (c countingIssuers) RecordDTRIssuers(keys []DTRIssuerKey, rec DTRIssuerReco
 func (c countingIssuers) LookupDTRIssuer(k DTRIssuerKey) (DTRIssuerRecord, DTRIssuerLookup, error) {
 	*c.lookups++
 	return c.rec.LookupDTRIssuer(k)
+}
+func (c countingIssuers) LookupDTRIssuerURL(url string) (DTRIssuerRecord, DTRIssuerLookup, error) {
+	*c.lookups++
+	return c.rec.LookupDTRIssuerURL(url)
 }
 
 // Each canonical a round names is a lookup in the record, a query on a

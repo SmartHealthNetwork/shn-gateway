@@ -543,6 +543,25 @@ func CheckProviderIngressScopes(scopes []string, resources []string) error {
 	return nil
 }
 
+// ProviderScopesReachResourceRoutes reports whether a client registered for
+// scopes can be granted a scope that permits every provider ingress route
+// taking a scope on resource (routeScopesPermit): the umbrella, a wildcard or
+// a correctly spelled scope on it. It is false when no route takes one.
+func ProviderScopesReachResourceRoutes(scopes []string, resource string) bool {
+	granted := strings.Join(scopes, " ")
+	reached := false
+	for _, s := range compiledRouteScopes() {
+		if !slices.Contains(s.resources, resource) {
+			continue
+		}
+		if !routeScopesPermit(granted, s) {
+			return false
+		}
+		reached = true
+	}
+	return reached
+}
+
 // ProviderScopesReachARoute reports whether a client registered for scopes
 // can be granted a scope some provider ingress route takes
 // (routeScopesPermit): the umbrella, or a route's own scope.

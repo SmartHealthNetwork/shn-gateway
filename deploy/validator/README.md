@@ -91,8 +91,9 @@ verdict on a valid primitive value under about 1,000 characters. Its pinned buil
 other archive members; a pin on the JAR, the classes or the sources fails the build on
 any HAPI bump until someone looks, and core 7.0 or later deletes the regex part. The same
 build replaces the WAR's Tomcat jars (`tomcat-embed-core`, `-el` and `-websocket` 11.0.22,
-which carry CRITICAL findings) with the unmodified 11.0.25 jars, fetched from Maven Central
-by checksum, each in its predecessor's place in the archive (the launcher reads nested jars
+which carry CRITICAL findings) with the unmodified 11.0.25 jars, each checked against its pinned
+sha256 (a standalone build fetches them from Maven Central; SHN's own builds read the same
+bytes from a published copy), each in its predecessor's place in the archive (the launcher reads nested jars
 in archive order, and Tomcat's servlet classes must stay ahead of the servlet API jar in
 `WEB-INF/lib-provided/`), and names them in `WEB-INF/classpath.idx`; the build, the backport
 cache and the Kit runtime refuse a WAR holding any other Tomcat jar, or one behind that

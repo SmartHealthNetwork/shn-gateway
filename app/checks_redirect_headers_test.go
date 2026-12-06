@@ -40,7 +40,7 @@ func TestCheckTargets_ACrossOriginRedirectCarriesNoConfiguredHeader(t *testing.T
 		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
 	}))
 	t.Cleanup(partner.Close)
-	configured, err := parseBackendHeaders("X-Route-Tenant: tenant-7, X-Partner-Key: OPAQUE-PARTNER-KEY")
+	configured, _, err := parseBackendHeaders("X-Route-Tenant: tenant-7, X-Partner-Key: OPAQUE-PARTNER-KEY")
 	if err != nil {
 		t.Fatal(err)
 	}

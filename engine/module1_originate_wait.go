@@ -1069,7 +1069,8 @@ func (g *Gateway) handlePAInquire(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Continuation == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), "continuation is required")})
+		exchangeOf(r.Context()).refusedFor(RefusalIntegrity, reasonScenarioNoContinuation)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), string(reasonScenarioNoContinuation))})
 		return
 	}
 	store, ok := g.continuations()
@@ -1083,6 +1084,11 @@ func (g *Gateway) handlePAInquire(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if look != ContinuationFound {
+		reason := reasonContinuationUnknown
+		if look == ContinuationLost {
+			reason = reasonContinuationLost
+		}
+		exchangeOf(r.Context()).refusedFor(RefusalRouting, reason)
 		status, msg := ContinuationRefusal(look)
 		writeJSON(w, status, map[string]string{"error": afterLegs(r.Context(), msg)})
 		return

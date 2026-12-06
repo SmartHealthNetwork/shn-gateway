@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,6 +31,10 @@ type cdexRequestProvider struct {
 	hubPriv   []byte
 	authzPriv []byte
 	got       *exchangeRecords
+	// readFrame are frame headers a read (read) states beside its readPath.
+	readFrame map[string]string
+	// sendFrame are frame headers an attachment-request Task (send) states.
+	sendFrame map[string]string
 }
 
 func newCDexRequestProvider(t *testing.T, level ConformanceEnforcement, opts ...func(*Config)) *cdexRequestProvider {
@@ -91,7 +96,9 @@ func (p *cdexRequestProvider) sendWith(t *testing.T, body []byte, mutate func(*s
 	}
 	clock := p.g.cfg.Clock()
 	corr := fmt.Sprintf("corr-%s", legCDexRequest)
-	payload, err := shnsdk.EncodeHTTPFrameHeaders(http.StatusOK, map[string]string{}, body)
+	headers := map[string]string{}
+	maps.Copy(headers, p.sendFrame)
+	payload, err := shnsdk.EncodeHTTPFrameHeaders(http.StatusOK, headers, body)
 	if err != nil {
 		t.Fatal(err)
 	}

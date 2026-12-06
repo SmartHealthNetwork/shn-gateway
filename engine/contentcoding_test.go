@@ -178,7 +178,7 @@ func TestPostEnvelope_AGzipAnswerIsTheUncodedAnswer(t *testing.T) {
 			})
 		}
 		srv := httptest.NewServer(hub)
-		got, err := (&Gateway{}).postEnvelope(context.Background(), &http.Client{}, srv.URL+"/route", []byte("{}"), "assertion")
+		got, err := (&Gateway{}).postEnvelope(context.Background(), &http.Client{}, srv.URL+"/route", []byte("{}"), "assertion", shnsdk.MaxResponseBytes, nil)
 		srv.Close()
 		if err != nil {
 			t.Fatalf("coded %v: %v", coding, err)

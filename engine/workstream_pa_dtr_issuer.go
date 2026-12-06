@@ -74,7 +74,8 @@ var dtrIssuedResourceTypes = map[string]bool{"Questionnaire": true, "ValueSet": 
 
 // DTRIssuerKey names one canonical a package answer carried: its url and its
 // version ("" when the resource states none). Two versions of one url are two
-// keys; a lookup matches only the exact pair.
+// keys; LookupDTRIssuer matches only the exact pair, and LookupDTRIssuerURL
+// reads every version of a url together.
 type DTRIssuerKey struct {
 	URL, Version string
 }
@@ -113,6 +114,25 @@ const (
 type DTRIssuerStore interface {
 	RecordDTRIssuers(keys []DTRIssuerKey, rec DTRIssuerRecord) error
 	LookupDTRIssuer(k DTRIssuerKey) (DTRIssuerRecord, DTRIssuerLookup, error)
+}
+
+// DTRIssuerURLStore is a DTRIssuerStore that can also resolve a url a call
+// names with no version, from shn-gateway v1.19.0. A gateway finds it on its
+// record by type assertion; a record that does not implement it resolves no
+// url alone, so a call naming one with no version reads it as unknown, never
+// as a guess, and one naming nothing else is refused as naming no payer.
+//
+// LookupDTRIssuerURL resolves url across every live record of the url,
+// whatever its version (none included): found when they all name one payer
+// and none is conflicted (the record returned is the one most recently
+// changed, and of two changed at once the one whose version sorts last),
+// conflicted when two payers or a conflicted record share the url, and none
+// when no live record holds it. A url that cannot be a key's
+// (ValidDTRIssuerKey with no version) is ErrDTRIssuerKey. The error channel
+// is a store failure, so "unavailable" never reads as "none".
+type DTRIssuerURLStore interface {
+	DTRIssuerStore
+	LookupDTRIssuerURL(url string) (DTRIssuerRecord, DTRIssuerLookup, error)
 }
 
 // ErrDTRIssuerKey is a key with no url, one over MaxDTRCanonicalBytes, or one
@@ -159,7 +179,7 @@ type MemDTRIssuers struct {
 	lastPurge time.Time
 }
 
-var _ DTRIssuerStore = (*MemDTRIssuers)(nil)
+var _ DTRIssuerURLStore = (*MemDTRIssuers)(nil)
 
 // NewMemDTRIssuers returns an empty in-memory record.
 func NewMemDTRIssuers() *MemDTRIssuers {
@@ -223,6 +243,53 @@ func (m *MemDTRIssuers) LookupDTRIssuer(k DTRIssuerKey) (DTRIssuerRecord, DTRIss
 		return DTRIssuerRecord{}, DTRIssuerConflicted, nil
 	}
 	return row.rec, DTRIssuerFound, nil
+}
+
+// LookupDTRIssuerURL resolves url across its versions. See DTRIssuerURLStore.
+// The scan is over every row: the in-memory record is bounded
+// (MaxMemDTRIssuerRows), and a lookup is made only for a call that names a url
+// with no version.
+func (m *MemDTRIssuers) LookupDTRIssuerURL(url string) (DTRIssuerRecord, DTRIssuerLookup, error) {
+	if !ValidDTRIssuerKey(DTRIssuerKey{URL: url}) {
+		return DTRIssuerRecord{}, DTRIssuerNone, ErrDTRIssuerKey
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.purgeLocked()
+	cutoff := m.now().Add(-DTRIssuerRetention)
+	var (
+		found    dtrIssuerRow
+		foundKey DTRIssuerKey
+		have     bool
+		another  bool
+	)
+	for k, row := range m.rows {
+		if k.URL != url || !row.changed.After(cutoff) {
+			continue
+		}
+		if row.conflicted {
+			return DTRIssuerRecord{}, DTRIssuerConflicted, nil
+		}
+		switch {
+		case !have:
+			found, foundKey, have = row, k, true
+		case row.rec.Payer != found.rec.Payer:
+			another = true
+		case row.changed.After(found.changed),
+			row.changed.Equal(found.changed) && k.Version > foundKey.Version:
+			// The most recently changed record, and of two changed at once
+			// the greater version, so the line returned is one answer
+			// whatever order the map is read in.
+			found, foundKey = row, k
+		}
+	}
+	switch {
+	case another:
+		return DTRIssuerRecord{}, DTRIssuerConflicted, nil
+	case !have:
+		return DTRIssuerRecord{}, DTRIssuerNone, nil
+	}
+	return found.rec, DTRIssuerFound, nil
 }
 
 // resetDTRIssuers clears the record (the demo reset contract).
@@ -482,52 +549,82 @@ var errDTRIssuerUnavailable = errors.New("the record of which payer issued the q
 var errDTRIssuerTooManyCanonicals = errors.New("the round names more questionnaire canonicals than a package records")
 
 // roundIssuer resolves the payer that issued a round's Questionnaire from the
-// canonicals it names: found only when every canonical the record holds names
-// one payer (the first found's line is kept; the round is framed at its own
-// route's line). A conflicted canonical, or two canonicals naming two payers,
-// name no one payer (conflicted); none the record holds
-// is unknown (none). A store failure is returned as errDTRIssuerUnavailable;
-// a round naming more canonicals than a package records, with none looked up,
-// as errDTRIssuerTooManyCanonicals.
+// canonicals it names (canonicalsIssuer, each matched by its url and version).
+// A round naming more canonicals than a package records, with none looked up,
+// is errDTRIssuerTooManyCanonicals.
 func (g *Gateway) roundIssuer(doc *relay.Document) (DTRIssuerRecord, DTRIssuerLookup, error) {
 	keys, over := roundCanonicals(doc)
 	if over {
 		return DTRIssuerRecord{}, DTRIssuerNone, errDTRIssuerTooManyCanonicals
 	}
+	rec, look, _, err := g.canonicalsIssuer(keys, false)
+	return rec, look, err
+}
+
+// canonicalsIssuer resolves the payer that issued the canonicals a call names:
+// found only when every canonical the record holds names one payer (the first
+// found's line is kept; the call is framed at its own route's line). A
+// conflicted canonical, or two canonicals naming two payers, name no one payer
+// (conflicted); none the record holds is unknown (none). With byURL, a
+// canonical named with no version is matched by its url alone, across every
+// version recorded (LookupDTRIssuerURL, when the record is a
+// DTRIssuerURLStore; a record that is not holds no url alone, so the
+// canonical is unknown), and match is then ExchangeIssuerMatchURL; otherwise each is matched by its url and version
+// (LookupDTRIssuer), and match is ExchangeIssuerMatchCanonical. A store
+// failure is returned as errDTRIssuerUnavailable.
+func (g *Gateway) canonicalsIssuer(keys []DTRIssuerKey, byURL bool) (rec DTRIssuerRecord, look DTRIssuerLookup, match string, err error) {
 	if len(keys) == 0 {
-		return DTRIssuerRecord{}, DTRIssuerNone, nil
+		return DTRIssuerRecord{}, DTRIssuerNone, "", nil
 	}
 	store, ok := g.dtrIssuers()
 	if !ok {
-		return DTRIssuerRecord{}, DTRIssuerNone, nil
+		return DTRIssuerRecord{}, DTRIssuerNone, "", nil
 	}
 	var (
 		found DTRIssuerRecord
 		have  bool
 	)
+	match = ExchangeIssuerMatchCanonical
 	for _, k := range keys {
-		rec, look, err := store.LookupDTRIssuer(k)
+		var (
+			r   DTRIssuerRecord
+			l   DTRIssuerLookup
+			err error
+		)
+		urlOnly := byURL && k.Version == ""
+		if urlOnly {
+			if byURLStore, ok := store.(DTRIssuerURLStore); ok {
+				r, l, err = byURLStore.LookupDTRIssuerURL(k.URL)
+			} else {
+				l = DTRIssuerNone
+			}
+		} else {
+			r, l, err = store.LookupDTRIssuer(k)
+		}
 		if err != nil {
 			log.Printf("gateway: dtr issuer lookup: %v", err)
 			g.noteStoreError(storeErrDTRIssuer)
-			return DTRIssuerRecord{}, DTRIssuerNone, errDTRIssuerUnavailable
+			return DTRIssuerRecord{}, DTRIssuerNone, "", errDTRIssuerUnavailable
 		}
-		switch look {
+		switch l {
 		case DTRIssuerConflicted:
-			return DTRIssuerRecord{}, DTRIssuerConflicted, nil
+			return DTRIssuerRecord{}, DTRIssuerConflicted, "", nil
 		case DTRIssuerFound:
 			// One payer is one issuer, whatever lines its packages were
-			// carried at: the line a round is framed at is its own route's.
-			if have && rec.Payer != found.Payer {
-				return DTRIssuerRecord{}, DTRIssuerConflicted, nil
+			// carried at: the line a call is framed at is its own route's.
+			if have && r.Payer != found.Payer {
+				return DTRIssuerRecord{}, DTRIssuerConflicted, "", nil
 			}
 			if !have {
-				found, have = rec, true
+				found, have = r, true
+			}
+			if urlOnly {
+				match = ExchangeIssuerMatchURL
 			}
 		}
 	}
 	if !have {
-		return DTRIssuerRecord{}, DTRIssuerNone, nil
+		return DTRIssuerRecord{}, DTRIssuerNone, "", nil
 	}
-	return found, DTRIssuerFound, nil
+	return found, DTRIssuerFound, match, nil
 }

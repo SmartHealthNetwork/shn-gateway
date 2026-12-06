@@ -406,12 +406,12 @@ nothing there. On every role, a value other than `true` or `false` refuses to bo
 
 ## Documentation attachment size (every role)
 
-From shn-gateway v1.1.0. A CDex documentation attachment submission (`$submit-attachment`) has its own size bounds, above the 8 MiB the network carries on every other leg. The network's ceiling is 16 MiB of body, the bound the gateway's strict JSON reading reads a body to; its sealed envelope may be up to 22 MiB. Both are published in the SDK (`MaxAttachmentBytes`, `MaxRequestBytesFor`). A payer may also declare the largest single file its system accepts, and a provider's gateway refuses a file over it before sending. The Hub gives an envelope over 8 MiB 30 seconds to arrive, so a full 22 MiB envelope needs about 6 Mbit/s from your gateway to the Hub; a slower link should set a lower ceiling. When the Hub has no room for a large envelope, your caller gets `503` with `Retry-After`: send it again after that wait.
+From shn-gateway v1.1.0. A CDex documentation attachment submission (`$submit-attachment`) has its own size bounds, above the 8 MiB the network carries on most legs (from shn-gateway v1.19.0, a DTR questionnaire package or value set expansion answer may also be up to 16 MiB of body). The network's ceiling is 16 MiB of body, the bound the gateway's strict JSON reading reads a body to; its sealed envelope may be up to 22 MiB. Both are published in the SDK (`MaxAttachmentBytes`, `MaxRequestBytesFor`). A payer may also declare the largest single file its system accepts, and a provider's gateway refuses a file over it before sending. The Hub gives an envelope over 8 MiB 30 seconds to arrive, so a full 22 MiB envelope needs about 6 Mbit/s from your gateway to the Hub; a slower link should set a lower ceiling. When the Hub has no room for a large envelope, your caller gets `503` with `Retry-After`: send it again after that wait. An answer over 8 MiB with no room for it, at the Hub or at either gateway, is refused `502` with `Retry-After` and marked `X-SHN-Delivered: yes` instead: the recipient's system answered, so check the request's outcome before sending it again.
 
 | Env var | Description |
 |---|---|
 | `ATTACHMENT_CEILING_BYTES` | The largest documentation attachment submission body, in bytes, your gateway sends or accepts. Unset (the default): the network's ceiling, 16777216 (16 MiB). Set a lower positive integer to bound it further. A provider's gateway reads a submission from its system up to it and refuses one over it `413` (`request body too large`, recorded as `routing`) before reading anything in it; a payer's gateway refuses a submission over it the same way before your system is called. The boot log states the value when it is below the network's ceiling. A value above the network's ceiling, zero, a negative number or anything but an integer refuses to boot. |
-| `ATTACHMENT_INFLIGHT_BYTES` | The bytes of documentation attachments and large envelopes your gateway holds at once. Unset (the default): a tenth of the task's memory, and never below `ATTACHMENT_CEILING_BYTES`. The figure comes from the container's cgroup (`memory.max`) when that states a limit, and otherwise, on Amazon ECS, from the task metadata endpoint (`Limits.Memory`): an ECS Fargate container whose task alone has a memory limit has no limit in its cgroup. When neither states it, the budget is 64 MiB (67108864). You set nothing for this. The boot log states the value and where it came from. A provider's gateway counts each submission's stated length, or the whole ceiling when it states none, such as a gzip-coded one. A payer's gateway counts envelopes over 8 MiB, up to the largest envelope any leg may carry; an envelope at or under 8 MiB is never counted. One that states no length is read to 8 MiB and, past that, counted at that largest envelope. A request that does not fit is refused `503` with `Retry-After`, recorded as `routing`, before your system is called: the refusal is transient, so send it again after that wait. A submission it holds must arrive within 30 seconds, which is about 5 Mbit/s for a full one, or it is refused `400`. A value below the ceiling, or anything but an integer, refuses to boot. |
+| `ATTACHMENT_INFLIGHT_BYTES` | The bytes of documentation attachments and large envelopes your gateway holds at once. Unset (the default): a tenth of the task's memory, and never below `ATTACHMENT_CEILING_BYTES`. The figure comes from the container's cgroup (`memory.max`) when that states a limit, and otherwise, on Amazon ECS, from the task metadata endpoint (`Limits.Memory`): an ECS Fargate container whose task alone has a memory limit has no limit in its cgroup. When neither states it, the budget is 64 MiB (67108864). You set nothing for this. The boot log states the value and where it came from. A provider's gateway counts each submission's stated length, or the whole ceiling when it states none, such as a gzip-coded one. A payer's gateway counts envelopes over 8 MiB, up to the largest envelope any leg may carry; an envelope at or under 8 MiB is never counted. One that states no length is read to 8 MiB and, past that, counted at that largest envelope. A request that does not fit is refused `503` with `Retry-After`, recorded as `routing`, before your system is called: the refusal is transient, so send it again after that wait. A submission it holds must arrive within 30 seconds, which is about 5 Mbit/s for a full one, or it is refused `400`. From shn-gateway v1.19.0, an answer over 8 MiB is counted too, at the leg's answer envelope limit as the requester stated it (up to 22 MiB on `dtr-questionnaire-fetch` and `dtr-valueset-expand`), until it is answered: a payer's gateway counts its system's answer before reading it when the answer states a length over 8 MiB, and otherwise once its read passes 8 MiB, and a provider's gateway the Hub's answer. An answer that does not fit is refused at once, `502` with `Retry-After`, marked `X-SHN-Delivered: yes` and recorded as `limit`: the other participant's system answered and may have acted, so it is never a `503`. A value below the ceiling, or anything but an integer, refuses to boot. |
 | `PAYER_ATTACHMENT_MAX_BYTES` | Payer gateways only. The largest single inline attachment (file), in bytes after base64 decoding, your system accepts in one documentation submission. Unset (the default): your gateway declares no limit, which the network reads as unknown, never as zero, and a provider's gateway applies only its own ceiling. Set, it is the value your gateway's capability declaration states (`attachmentMaxBytes`), exactly as you set it, and a provider's gateway sending to you refuses, before sending, a submission carrying any inline file over the smaller of your value and its own ceiling (`413`, recorded as `routing`). Only inline files are measured, each on its own, wherever the submission carries them (a `DocumentReference`'s content, a `QuestionnaireResponse`'s answer): an attachment given by `url`, and content that carries no inline file (a `QuestionnaireResponse` with no attachment answer), are carried; so is a file whose `data` is not well-formed base64, bounded by the ceiling on the whole body. Each start declares what is set, so a start with it unset clears a limit declared before, and a provider's gateway goes back to its own ceiling. A release before v1.1.0 declares nothing, so a limit stays through a rollback to one, until a later start on v1.1.0 or newer replaces it. A holder founded with the network declares no limit: the registrar keeps the record it was founded with, which has none, whatever your gateway sets. A positive integer up to 9007199254740991 (2^53-1); zero, a negative number or anything but an integer refuses to boot, and a provider gateway refuses to boot with it. |
 
 ## Networking
@@ -623,7 +623,10 @@ There is nothing to configure:
   describes the call the answer came from: the operation forwarded to your
   system, or, where there was none, the last read (of your system of record,
   or of your CDS service listing); a read that checks the answer afterwards
-  is counted in `calls` only. The error class is timeout, connect, tls, auth
+  is counted in `calls` only. From v1.19.0, a CRD request answered with a
+  failed listing read another request made has that read's `errorClass`, with
+  `status` 0 and no latency, and no call counted for it (CDS service
+  selection). The error class is timeout, connect, tls, auth
   (a token that could not be obtained, or your system answering an operation
   or the listing with 401 or 403: it rejected this gateway's credentials or
   access), http-3xx, http-4xx, http-5xx, read, malformed, cancelled, or other
@@ -942,8 +945,11 @@ There is nothing to configure:
   [The created Task's Location](#the-created-tasks-location-e-16-payer-and-provider)),
   and, from shn-gateway v1.13.0, each `statedBase` or `subscriptionLocation` a provider's
   gateway states on its `2xx` answer on a payer's Subscription interaction that was not carried,
+  and, from shn-gateway v1.19.0, the `edited` signal your gateway frames of its own edits to a
+  requester's gateway that declares `v1hdr` when it was not carried (only `edited:value-not-carriable`:
+  it is never left out for room),
   and why, never its value: `<header>:value-not-carriable` (not an HTTP field value, or not UTF-8, which a
-  frame cannot carry exactly), `<header>:over-frame-limit` (no room in the message frame's
+  frame cannot carry exactly; for `edited`, a list of more edits than a frame states), `<header>:over-frame-limit` (no room in the message frame's
   64 KiB header segment), `<header>:over-answer-limit` (with it, the answer
   would leave less than the 64 KiB its authorization takes under the network's limit, so
   it is sealed without its headers before that is minted) or `ETag:decoded-from-gzip` (a strong `ETag` on an answer the transport
@@ -953,6 +959,47 @@ There is nothing to configure:
   network carries. A `WWW-Authenticate` challenge on its `401` or `403` never is: that answer is
   about its gateway's own credential to its system, not the requester's, and the challenge names
   an address inside its system. The network authenticates the requester itself.
+- `requestHeadersNotCarried` (from v1.19.0; the exchange record's `RequestHeadersNotCarried`)
+  names each `Prefer`, `Accept` or `_format` (`format`) of a request's preferences that was not
+  carried, and why, never its value, one of `engine.RequestHeaderNotCarriedValues`. On a request
+  your gateway carried from your system, one it did not frame for the recipient's gateway:
+  `Prefer:recipient-does-not-read` (the recipient's gateway does not declare `v1hdr`, or reads
+  no request frame), `<header>:value-not-carriable` (empty, not an HTTP field value, not UTF-8,
+  or a `_format` that is not one query parameter value), `Prefer:over-frame-limit` (no room in
+  the request frame's 64 KiB header segment), `Accept:answer-form-not-carried`,
+  `format:answer-form-not-carried` and `Prefer:answer-form-not-carried` (a `Prefer` stating
+  `return`, as a preference or as a parameter of one, since some recipient parsers split a
+  `Prefer` on `;` as on `,`): each asks for another form of the answer, which no leg carries.
+  Gateway code reads the answer on every leg but the PAS notification's content leg and a DTR
+  client's ValueSet `$expand` and error report (a network
+  rule, a registered edit, a record the gateway keeps, or a conformance check), and not every
+  reader refuses a form it cannot read: some read nothing from it and say nothing, leaving an
+  edit or a record unmade. So your system's request gets the answer it got before.
+  `Prefer:answer-not-carried-async` (a `Prefer` stating `respond-async`, the same way: the
+  network does not carry an asynchronous answer's `Content-Location`, so your system's request
+  gets the synchronous answer) or `format:given-more-than-once`.
+  On a request your gateway received, one a requester's gateway framed that it did not send
+  your system: `Accept:answer-form-not-carried`, `format:answer-form-not-carried`,
+  `Prefer:answer-form-not-carried`, `Prefer:answer-not-carried-async`,
+  `Prefer:recipient-configured` (a `Prefer` a subscriber's channel names on a notification
+  your gateway delivers, which wins; `PAYER_DAVINCI_BACKEND_HEADERS` cannot set one), or
+  `Prefer:recipient-answered-from-records` (your gateway answered the leg's `2xx` from your own
+  records, or with an answer it built, without forwarding the request to your system). The request goes through without it. A request your gateway builds, a module ingress
+  client's among them, records none. Expect it on most exchanges: an EHR sends `Accept` on
+  nearly every request, so `Accept:answer-form-not-carried` is usual on every leg, and
+  `Prefer:recipient-does-not-read` on an exchange with a recipient whose gateway does not
+  declare `v1hdr`. It records what was not carried, never a fault.
+  Absent when empty. Evolving.
+- `answerEditsStated` and `answerEditsUnregistered` (from v1.19.0; the exchange record's
+  `AnswerEditsStated` and `AnswerEditsUnregistered`) name, on the answer your gateway relayed to
+  your system (never one it refused or built in its place), the edits the answering side's gateway stated it made (the answer frame's
+  `edited`), by id, in the order made, and those of them your gateway's registry does not hold.
+  Each is disclosed in `X-SHN-Edited`, before your gateway's own edits, by its registered name,
+  or by its id when the registry holds none. Absent when empty. Evolving.
+- `answerEditsNotParsed` (from v1.19.0; the exchange record's `AnswerEditsNotParsed`) counts the tokens of the answer frame's `edited` your gateway could
+  not read as edit ids (more than 16, or an id in a form its release does not know, perhaps
+  from an answering gateway of a later release). They are disclosed in one `X-SHN-Edited`
+  value, as stated and comma-separated, after your gateway's own edits, never refused. Absent when zero. Evolving.
 - `involvedSummaryNotSent` (from shn-gateway v1.17.0; the exchange record's
   `InvolvedSummaryNotSent`), on a network whose discovery descriptor lists both `involved` and
   `involved-summary` in `hubAccepts`, says why your gateway sent no signed summary of an
@@ -1008,7 +1055,7 @@ the published binary defaults OFF.
 
 | Env var | Description |
 |---|---|
-| `METRICS_SERVICE` | Names this gateway service for the EMF `Service` dimension (e.g. `provider-data-gw`). Empty (default) disables metric emission entirely. When set, the gateway reports every call it answers, in both directions: `Exchange` (`direction`, `exchange`, `outcome`) and `ExchangeLatency` (`direction`, `exchange`); and, when it called your own system, `BackendCall` (`exchange`, `class`: `ok` or the error class), `BackendLatency` (`exchange`, when the call's duration is known) and `BackendError`. Those describe the access line's `backend` call: the operation forwarded to your system, or, where there was none, the last read. `BackendError` is one count per such call your system gave no usable answer to: a timeout, a connection or TLS failure, `auth` (a token that could not be obtained, or a 401 or 403 from your system), a 5xx, an unreadable or malformed answer, or a failure the gateway could not classify. That holds for an exchange whose operation was never sent because the gateway's own work spent its deadline (`PAYER_DAVINCI_BACKEND_TIMEOUT`): its `backend` is the last read, so a CDS service listing whose re-read failed in one of those ways (the gateway then uses the listing it last read) counts, and a usable read, or a re-read answered with a 3xx or a 4xx other than 401 or 403, does not. A `cancelled` call is not counted. Every dimension value comes from a fixed list, so the number of series is bounded; no identifier, party or payload ever becomes a dimension. |
+| `METRICS_SERVICE` | Names this gateway service for the EMF `Service` dimension (e.g. `provider-data-gw`). Empty (default) disables metric emission entirely. When set, the gateway reports every call it answers, in both directions: `Exchange` (`direction`, `exchange`, `outcome`) and `ExchangeLatency` (`direction`, `exchange`); and, when it called your own system, `BackendCall` (`exchange`, `class`: `ok` or the error class), `BackendLatency` (`exchange`, when the call's duration is known) and `BackendError`. Those describe the access line's `backend` call: the operation forwarded to your system, or, where there was none, the last read; from v1.19.0, for a CRD request answered with a failed CDS service listing read another request made (CDS service selection), that read, so `BackendError` counts each such request. `BackendError` is one count per such call your system gave no usable answer to: a timeout, a connection or TLS failure, `auth` (a token that could not be obtained, or a 401 or 403 from your system), a 5xx, an unreadable or malformed answer, or a failure the gateway could not classify. That holds for an exchange whose operation was never sent because the gateway's own work spent its deadline (`PAYER_DAVINCI_BACKEND_TIMEOUT`): its `backend` is the last read, so a CDS service listing whose re-read failed in one of those ways (the gateway then uses the listing it last read) counts, and a usable read, or a re-read answered with a 3xx or a 4xx other than 401 or 403, does not. A `cancelled` call is not counted. Every dimension value comes from a fixed list, so the number of series is bounded; no identifier, party or payload ever becomes a dimension. |
 | `METRICS_NAMESPACE` | CloudWatch metrics namespace. Default `SHN/Preview`. |
 | `METRICS_ENV` | EMF `Env` dimension value. Default `shn-preview`. |
 
@@ -2390,6 +2437,8 @@ authority, so the rule is the same at every conformance level.
 |---|---|---|
 | `GET /cds-services`, `POST /cds-services/{id}` (CRD) | `system/Davinci.write` alone | — |
 | `POST /Questionnaire/$questionnaire-package`, each `$next-question` address (DTR) | `system/Questionnaire.read` | read (`r`) |
+| From v1.19.0, `POST /Questionnaire/$log-questionnaire-errors`, and at each payer's DTR base (DTR) | `system/Questionnaire.read` | read (`r`) |
+| From v1.19.0, `POST /ValueSet/$expand`, and at each payer's DTR base (DTR) | `system/ValueSet.read` | read (`r`) |
 | `POST /Claim/$submit`, and at each payer's PAS base | `system/Claim.write` | create (`c`) |
 | `POST /Claim/$inquire`, and at each payer's PAS base | `system/Claim.read` | read (`r`) |
 | `GET /pas/payers` | each scope a route under the payers' PAS bases names (`system/Claim.write system/Claim.read`, and with `PROVIDER_PAS_SUBSCRIPTION` `system/Subscription.write system/Subscription.read`) | any scope a route under those bases takes |
@@ -2424,8 +2473,15 @@ nothing is sent. A bearer that does not authenticate is refused `401` as before.
 **At startup.** A client's scope on one of these resource types, `system/Davinci.write`, a
 wildcard or `Subscription`, spelled in a way SMART does not spell it (with the resource type in
 another case, such as `system/claim.c`, or an unknown permission), refuses to boot, naming the
-client and the scope. The DTR IG's own scopes are the exception. A scope on another resource is
-kept and permits nothing here. A client that can be granted no scope any route takes starts, is
+client and the scope. The DTR IG's own scopes are the exception. `ValueSet`, whose route came
+in v1.19.0, is the other: a client registering a ValueSet scope SMART does not spell (such as
+`system/valueset.read`) still starts, as it did before, with a warning naming the client and the
+scope (`gateway: WARNING: ingress client "<id>": scope "<scope>" is not a SMART system/ValueSet
+scope …`); the scope permits nothing, so the `$expand` routes refuse that client `403` unless its
+other scopes (the umbrella, a wildcard or a correctly spelled ValueSet scope) admit it, which the
+warning says. From
+v2.0.0 such a client refuses to boot. A scope on another resource is kept and permits nothing
+here. A client that can be granted no scope any route takes starts, is
 logged once, and is refused `403` on each route. The SMART configuration's `scopes_supported`
 lists `system/Davinci.write` and each route's own scope from the table; with
 `PROVIDER_PAS_SUBSCRIPTION`, each Subscription scope with no query one of your own clients (not a
@@ -2580,7 +2636,11 @@ For each key:
   record is refused — at enforcement `strict`, `403` for a value your EHR sent (below
   `strict` it is sent as your EHR sent it, recorded as a finding at `observe`); at every
   level, `502 system of record returned another patient's resource` for one your system of
-  record returned, and nothing is sent. Absolute references on your EHR's `fhirServer` are read like relative ones, both here
+  record returned, and nothing is sent. From shn-gateway v1.19.0 the exchange record says what
+  that refusal is: for a value your gateway would insert (enrichment's fill, or the Coverage it
+  carries from your EHR's `fhirServer`), a refusal of its own edit (rule `fidelity`, stage
+  `build`); for a Coverage read only to route the request by, your system's own failure (outcome
+  `upstream-error`, naming no rule). Absolute references on your EHR's `fhirServer` are read like relative ones, both here
   and when the request's patient references (`context.patientId`, each draft order's subject,
   each prefetch resource's patient) are bound to one patient. From shn-gateway v0.61.0 one
   other person's record passes this check: a dependent's Coverage may name the parent, its
@@ -2929,7 +2989,10 @@ service could not obtain the data it needs) unless the table says otherwise: rou
 is `422`, and an answer that contradicts the request is `502`. The `412`s and the `422` are the
 network's own routing refusal (there is nothing to route by), not a judgment of your EHR's
 request, and the exchange record names your gateway as the refusing party, rule `routing`. The
-`502`s are your EHR's server answering wrongly, recorded as `other`. Each begins `no coverage to
+`502`s are your EHR's server answering wrongly, recorded as `other`, except `fhirServer returned
+another patient's coverage`: your gateway carries the Coverage it reads to the payer as
+`prefetch.coverage`, so from shn-gateway v1.19.0 another patient's Coverage there is recorded as a
+refusal of your gateway's own edit (rule `fidelity`, stage `build`). Each begins `no coverage to
 route by: `; on the read of the payor of a coverage your EHR sent (see
 [CDS Hooks prefetch](#cds-hooks-prefetch)), which carried a coverage, the same reason and status
 begin `no payer identifier on member coverage: ` instead (more than five Organizations by
@@ -3599,7 +3662,20 @@ provider's PAS request names the provider the network authenticated as the reque
 the forward of `$submit`, its update and `$inquire`; each call of a provider's Subscription to the
 PAS topic ([below](#take-a-providers-subscription-to-the-pas-topic-payer-optional)), the
 gateway's own read before an update, a delete or a `$status` included; and each read of your
-system of record within those legs, such as the member's lookup. The header is
+system of record within those legs, such as the member's lookup. From v1.19.0 so does every call
+within a provider's coverage eligibility request (the forward to your `PAYER_ELIGIBILITY_URL`,
+or, without one, the reads of your system of record the answer is built from), its DTR
+questionnaire requests (the `$questionnaire-package` forward and each `$next-question` round), its
+DTR client's `ValueSet/$expand` and `$log-questionnaire-errors` report, and its documentation
+submission (the `$submit-attachment` forward), each read of your system of
+record within those legs included, such as the member's lookup; and each hook call within a
+provider's CRD request (`/cds-services/<service id>`, for the order-select, order-sign and
+order-dispatch hooks), with the reads of your system of record within it. The read of your CDS
+service listing (`GET /cds-services`) names no one: one read of it serves every CRD request your
+gateway carries while it holds the listing, not only the request that started the read. With
+[CDS Hooks client authentication](#cds-hooks-client-authentication-payer_davinci_cds_auth), the
+client JWT a hook call carries is your gateway's own credential, and the header changes nothing
+in it. The header is
 
 `X-SHN-Requester: <provider participant id>; identifiers="<system>|<value> …"`
 
@@ -3610,7 +3686,8 @@ the payer on the CDex legs, in the same form.
 
 - **Set by your gateway alone.** It is built from the envelope's authenticated sender and the
   registry, never from the provider's message, and a header of that name from a caller never
-  reaches your system.
+  reaches your system. From v1.19.0 `PAYER_DAVINCI_BACKEND_HEADERS` cannot set it: a value
+  configured there is dropped, with a boot warning, and never sent.
 - **Information only.** The body your system receives is unchanged: a system that ignores the
   header receives exactly what it did before, and nothing the network decides rests on your
   system reading it.
@@ -3620,12 +3697,18 @@ the payer on the CDex legs, in the same form.
 - **Nothing is sent when the network cannot state the sender.** A provider whose registry entry
   your gateway does not hold when the leg opens is answered `500` (`the gateway cannot name the
   request's sender to its participant's system: the sender left its registry after the request reached it; nothing
-  was sent`), your gateway's own fault. A sender your gateway's registry holds in a role that
-  does not send the request (only a provider sends a PAS request) is refused `403 the request's
+  was sent`). That is your gateway's own failure, never a judgment of the request: the sender's
+  attested entry left the registry while the leg was open, so the gateway cannot name the
+  provider truthfully, and it sends nothing rather than a header it cannot stand behind. It is
+  recorded as the gateway's own failure (outcome `other`, no rule), never as a refusal. A sender
+  your gateway's registry holds in a role that does not send the request (only a provider sends
+  these requests) is refused `403 the request's
   sender is not registered in a role that sends this request; nothing was sent` on `authority`,
   at every conformance level. That is reached only where your gateway's registry and the
   network's Authorization Framework disagree about the sender. The header never reads as a
-  sender with no attested identifier for a sender your gateway could not read.
+  sender with no attested identifier for a sender your gateway could not read. On the
+  CRD, eligibility, DTR and documentation submission legs both answers are new in v1.19.0: before
+  v1.19.0 such a request was carried, naming no sender.
 - **A claim that names another organization is carried.** A `$submit`, update or `$inquire`
   whose provider organization is not one the network attests for the sender is carried as sent,
   at every conformance level, and noted as the observer event `pas.requester-differs`, which
@@ -3669,7 +3752,7 @@ the payer on the CDex legs, in the same form.
 | `PAYER_DAVINCI_CRD_SERVICE_ID` | Optional: names your CDS service for `order-select` and `order-sign` requests. Empty (the default) ⇒ each request goes to the one service your CDS service listing offers for the request's hook (see [CDS service selection](#cds-service-selection)). The named service must be in your listing and answer the request's hook; any other request is refused. |
 | `PAYER_DAVINCI_DISPATCH_SERVICE_ID` | Optional: names your CDS service for `order-dispatch` requests, with the same rules. Empty ⇒ the service your listing offers for `order-dispatch`. |
 | `PAYER_DAVINCI_CONTRACT_VERSIONS` | Declared Da Vinci contract versions for the partner payer, comma-separated `<contract>@<line>` tokens (e.g. `pa.pas@2.0, pa.crd@2.0`). Two things read this: the connectivity checks verify the partner's published capability against it (`version-drift` on disagreement, FR-G46), and native-forward routing refuses (before forwarding) any leg whose contract shares no line with it (FR-G48); from shn-gateway v0.62.0 only with `REQUIRE_SHARED_LINE=true`, and by default such a leg is forwarded as sent and the carry recorded. Requires `PAYER_DAVINCI_BASE_URL`. Unset ⇒ native-forward legs are unfiltered (today's default) and the checks skip the drift comparison. From shn-gateway v0.59.0 it is also this gateway's own declaration when `SHN_CONTRACT_VERSIONS` is unset (see [Exchange contract lines](#exchange-contract-lines-shn_contract_versions)); a value that names no `pa.crd`, `pa.dtr` or `pa.pas` line, or a `pa.crd`, `pa.dtr` or `pa.pas` line this build cannot exchange, then refuses boot. Editing it then changes the declaration, so the grow-only rule below applies to it too. |
-| `PAYER_DAVINCI_BACKEND_HEADERS` | Fixed request headers for a partner system that routes on one (a tenant or plan key its API gateway reads before any payload), as comma-separated `Name: value` pairs, e.g. `X-Route-Key: plan-7`. Sent on every request to the partner's bases — the CDS service listing read, each CRD post, the DTR and PAS operations (`$submit` and `$inquire`) and the connectivity probes — and **never** to `PAYER_DAVINCI_TOKEN_URL`. From v1.9.0, a redirect your system answers with to another origin (another scheme, host or port) is followed without them, as it is without `Authorization`, and they are not sent after the first hop to another origin, for the rest of the redirect chain, even back at your system; a chain of redirects within your system's origin keeps them. From v1.10.0, a request that carries a body (each CRD post, the DTR and PAS operations) follows no redirect to another origin at all, so only a bodiless read is followed there, without them. From v1.12.0, that hop, and every later hop of its chain, carries no header but `Accept`, `Accept-Language` and `User-Agent`, and none of these headers, even one named `Accept-Language` or `User-Agent`. The message bytes are untouched: this is addressing for your own system, not a change to what the request asserts. Refused at boot: a pair that is not `name: value`, an empty name or value, a name or value that is not a valid HTTP field, a repeated name, and the names this gateway sets itself (`Authorization`, `Content-Type`, `Accept`, `Host`, `Content-Length`, `X-Correlation-Id`) or hop-by-hop names (`Connection`, `Transfer-Encoding`, `Upgrade`, …). A value cannot contain a comma. Requires `PAYER_DAVINCI_BASE_URL`. |
+| `PAYER_DAVINCI_BACKEND_HEADERS` | Fixed request headers for a partner system that routes on one (a tenant or plan key its API gateway reads before any payload), as comma-separated `Name: value` pairs, e.g. `X-Route-Key: plan-7`. Sent on every request to the partner's bases — the CDS service listing read, each CRD post, the DTR and PAS operations (`$submit` and `$inquire`) and the connectivity probes — and **never** to `PAYER_DAVINCI_TOKEN_URL`. From v1.9.0, a redirect your system answers with to another origin (another scheme, host or port) is followed without them, as it is without `Authorization`, and they are not sent after the first hop to another origin, for the rest of the redirect chain, even back at your system; a chain of redirects within your system's origin keeps them. From v1.10.0, a request that carries a body (each CRD post, the DTR and PAS operations) follows no redirect to another origin at all, so only a bodiless read is followed there, without them. From v1.12.0, that hop, and every later hop of its chain, carries no header but `Accept`, `Accept-Language` and `User-Agent`, and none of these headers, even one named `Accept-Language` or `User-Agent`. The message bytes are untouched: this is addressing for your own system, not a change to what the request asserts. Refused at boot: a pair that is not `name: value`, an empty name or value, a name or value that is not a valid HTTP field, a repeated name, and the names this gateway sets itself (`Authorization`, `Content-Type`, `Accept`, `Host`, `Content-Length`, `X-Correlation-Id`) or hop-by-hop names (`Connection`, `Transfer-Encoding`, `Upgrade`, …). From v1.19.0, `X-SHN-Requester`, `X-SHN-Edited`, `If-Match` and `Prefer`, which this gateway also sets itself, are dropped with a boot warning naming each and never sent; a later major release refuses them. A value cannot contain a comma. Requires `PAYER_DAVINCI_BASE_URL`. |
 | `PAYER_DAVINCI_BACKEND_TIMEOUT` | How long this gateway waits for your system on each operation it forwards, counted from the leg's arrival at this gateway, as a Go duration from `1s` to `28s` (from v0.59.0). Unset: `25s`, under the requester's 30 s leg budget by enough that a system slower than it is answered as its own timeout, this gateway's framed `504`, while the requester is still waiting, and recorded as your system's `timeout`. Any other value refuses the boot, as does setting it without `PAYER_DAVINCI_BASE_URL`. |
 | `PAYER_DAVINCI_BACKEND_CORRELATION` | Whether each operation forwarded to your system carries `X-Correlation-Id` with the leg's id. Unset (or `on`, the default): it does. `off`: no `X-Correlation-Id` is sent, for a system that validates that header its own way; nothing else changes. Any other value refuses the boot, as does `off` without `PAYER_DAVINCI_BASE_URL`. `PAYER_DAVINCI_BACKEND_HEADERS` can never name `X-Correlation-Id`, whatever this is set to. |
 | `PAYER_DAVINCI_STRICT_EXTENSIONS` | **No longer read** (from shn-gateway v1.0.0). It reserved a per-peer strict-extensions overlay (FR-G52) that never had a routing effect. A gateway that sets it, to any value, logs `gateway: WARNING: PAYER_DAVINCI_STRICT_EXTENSIONS is set but no longer read` at boot and starts; remove it. |
@@ -3929,7 +4012,11 @@ answers; an unreadable listing is a warning, not a startup failure) and again wh
 reading is more than five minutes old. One read runs at a time; requests arriving meanwhile use
 the listing already read, or wait for the read when there is none. When the listing cannot be
 read again, requests keep using the last listing read for up to one hour after it was read (the
-gateway logs each failed read); a failed read is not repeated for five seconds. Nothing is sent to
+gateway logs each failed read); a failed read is not repeated for five seconds. From v1.19.0, a
+request answered with that remembered failure, or one that waited for a read that failed, is
+recorded as your system's upstream error, as the request that made the read is: its access line's
+`backend` is that read's class, with no status and no latency, and no call of its own is counted.
+A request that ends while it waits for a read is recorded as `other`. Nothing is sent to
 your system when:
 
 - your listing offers no service for the request's hook — 422
@@ -4809,6 +4896,22 @@ at its network address (fidelity of SHN's own edit): <reason>; the provider's sy
 and answered this Task: check for it before creating it again`, recorded as `fidelity` at stage
 `build`. A `Location` that is not exactly that base followed by the Task location, which only a
 fault in the gateway makes, is refused the same way, recorded at stage `verify`.
+
+## An answer's Location: E-24 (payer)
+
+From shn-gateway v1.19.0, when your system answers a CDS Hooks request, a DTR
+`$questionnaire-package`, `$next-question`, `ValueSet/$expand` or `$log-questionnaire-errors`,
+a PAS submission, update or inquiry, a coverage
+eligibility request at your own endpoint (`PAYER_ELIGIBILITY_URL`) or a CDex
+`$submit-attachment` with a `2xx` that states a `Location`, your gateway relays the answer into the network without it, as
+registered edit E-24 (`answer-location-remove`), and your exchange record names the edit
+(`answerOwnership` `edited`, `answerEdits` `["E-24"]`). The `Location` names an address in your
+own system, which the provider's system cannot reach through the network. There is no setting for
+it, and it is the same at every conformance level. The body is your system's byte for byte, so
+its `ETag`, `Last-Modified` and `Retry-After` are carried as before. An answer that states no
+`Location`, or a blank one, is relayed exactly and records no edit. On the operations they served,
+earlier releases also left the `Location` out, without a record. What the provider's system receives is unchanged. A CDex Task's
+`Location` is E-16's, above.
 
 ## Provider DTR population (`PROVIDER_DTR_*`)
 

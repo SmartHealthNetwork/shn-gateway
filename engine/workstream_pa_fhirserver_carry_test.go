@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/SmartHealthNetwork/shn-gateway/engine/relay"
+	vocab "github.com/SmartHealthNetwork/shn-gateway/recording"
 	shnsdk "github.com/SmartHealthNetwork/shn-sdk"
 )
 
@@ -807,7 +808,9 @@ func TestFHIRServerCarriedEntriesFollowRouting(t *testing.T) {
 // The carry's own fence, through the ingress: routing succeeds on a payor
 // Organization the gateway read, but that Organization holds another
 // patient's record (or opaque content), so the value the carry writes is
-// refused by the fill fence, 502 at every level, and nothing is sent.
+// refused by the fill fence, 502 at every level, and nothing is sent. What
+// the carry writes is inserted (E-07), so the refusal is recorded as the
+// fidelity of the gateway's own edit, stage build.
 func TestCRDIngressCarryFenceRefusesTheOrganizationRead(t *testing.T) {
 	t.Parallel()
 	ident := `"identifier":[{"system":"urn:oid:2.16.840.1.113883.6.300","value":"00001"}]`
@@ -827,11 +830,18 @@ func TestCRDIngressCarryFenceRefusesTheOrganizationRead(t *testing.T) {
 				e := newEHRServer(t, ehrRoutes(bareRefSearchset("o1"), ehrAnswer(200, "application/fhir+json", row.org)))
 				env, _ := fhirServerEnv(t, e, FHIRServerReadPrivate)
 				env.originator.cfg.ConformanceEnforcement = level
+				var got exchangeRecords
+				env.originator.cfg.ExchangeObserved = got.observe
 				rec := httptest.NewRecorder()
-				env.originator.handleCRDIngress(rec, crdIngressPost(fhirServerRequest(e.base)))
+				env.originator.ingressRoute(RouteCRD)(rec, crdIngressPost(fhirServerRequest(e.base)))
 				refusedBeforeTheNetwork(t, env, rec, http.StatusBadGateway, row.msg)
 				if e.calls.Load() != 2 {
 					t.Fatalf("fhirServer read %d times, want the search and the Organization", e.calls.Load())
+				}
+				r := got.only(t)
+				wantRefusal(t, r, http.StatusBadGateway, RefusedByProviderGateway, RefusalFidelity)
+				if r.RefusalStage != vocab.RefusalStageBuild {
+					t.Fatalf("stage %q, want %q", r.RefusalStage, vocab.RefusalStageBuild)
 				}
 			})
 		}

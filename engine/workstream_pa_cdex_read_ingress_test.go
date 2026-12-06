@@ -987,8 +987,12 @@ func checkCDexReadDiscovery(t *testing.T, level ConformanceEnforcement) {
 			t.Errorf("%s declares %v, want %v", path, got, want)
 		}
 	}
-	if rec := p.get(t, "/cdex/provider/nobody/metadata"); rec.Code != http.StatusNotFound {
-		t.Fatalf("an unlisted base's metadata: %d %s, want 404", rec.Code, rec.Body)
+	// A route that keeps no record keeps its body and content type: the
+	// network's mark is the header alone.
+	if rec := p.get(t, "/cdex/provider/nobody/metadata"); rec.Code != http.StatusNotFound || rec.Header().Get("Content-Type") != "application/fhir+json" ||
+		rec.Header().Get(RefusalHeader) != RefusalRouting || strings.Contains(rec.Body.String(), refusalSystem) || !strings.Contains(rec.Body.String(), errCDexBaseUnknown) {
+		t.Fatalf("an unlisted base's metadata: %d %q marked %q %s, want 404 application/fhir+json marked routing, its body unmarked", rec.Code,
+			rec.Header().Get("Content-Type"), rec.Header().Get(RefusalHeader), rec.Body)
 	}
 
 	for _, row := range []struct {

@@ -94,6 +94,9 @@ func TestRelayEditRegistryPinned(t *testing.T) {
 		// A header edit: no path, the header its row names.
 		{"E-23", "subscription-location-rekey", []string{"cdex-task-subscribe", "pas-subscription-subscribe"}, relay.RoleRequester, relay.DirectionResponse,
 			nil, "set-header"},
+		// A header removal: no path, the header its row names.
+		{"E-24", "answer-location-remove", []string{"cdex-attachment-submit", "coverage-eligibility", "crd-order-dispatch", "crd-order-select", "dtr-questionnaire-error-log", "dtr-questionnaire-fetch", "dtr-valueset-expand", "pas-claim", "pas-claim-inquire", "pas-claim-update"},
+			relay.RoleRecipient, relay.DirectionResponse, nil, "remove-header"},
 	}
 	if len(relayEdits) != len(want) {
 		t.Fatalf("registry has %d edits, want %d", len(relayEdits), len(want))

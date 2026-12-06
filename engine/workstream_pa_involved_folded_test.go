@@ -438,7 +438,7 @@ func TestBinding_AnUndecodableBodyIsRefusedFirstOnEveryLeg(t *testing.T) {
 		{"pas-claim and pas-claim-update", "provider", func() (int, string) { _, s, m := g.ingressPASNativeSubjectPCIContext(ctx, pas); return s, m }, http.StatusBadRequest, "parse claim bundle failed"},
 		{"pas-claim and pas-claim-update", "payer", func() (int, string) { _, _, s, m := g.conformantPASBindContext(ctx, pas); return s, m }, http.StatusBadRequest, "parse claim bundle failed"},
 		{"pas-claim-inquire", "both", func() (int, string) {
-			_, s, m := readPASInquiryFacts(pas, func(string) bool { return false })
+			_, s, m, _, _ := readPASInquiryFacts(pas, func(string) bool { return false })
 			return s, m
 		}, http.StatusBadRequest, "parse inquiry bundle failed"},
 		{"dtr-questionnaire-fetch", "provider", func() (int, string) { _, s, m := g.prepareDTRPackageRequest(ctx, dtr); return s, m }, http.StatusBadRequest, "parse questionnaire-package parameters failed"},

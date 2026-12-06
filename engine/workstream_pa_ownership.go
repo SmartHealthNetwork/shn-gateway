@@ -67,6 +67,10 @@ var paLegOwnership = func() map[relay.Key]relay.Rule {
 		k("cdex-task-signal", relay.RoleRequester, relay.DirectionRequest, relay.OutcomeCarried):        {Allowed: paRelayed},
 		k("pas-subscription-signal", relay.RoleRequester, relay.DirectionRequest, relay.OutcomeCarried): {Allowed: paRelayed},
 		k("pas-subscription-notify", relay.RoleRequester, relay.DirectionRequest, relay.OutcomeCarried): {Allowed: paRelayed},
+		// A DTR client's ValueSet $expand and its $log-questionnaire-errors
+		// report, which its own system sends, are relayed exactly.
+		k("dtr-valueset-expand", relay.RoleRequester, relay.DirectionRequest, relay.OutcomeCarried):         {Allowed: paRelayed},
+		k("dtr-questionnaire-error-log", relay.RoleRequester, relay.DirectionRequest, relay.OutcomeCarried): {Allowed: paRelayed},
 
 		// Requester to the network, with a request its own workflow makes.
 		k("coverage-eligibility", relay.RoleRequester, relay.DirectionRequest, relay.OutcomeOriginated):    {Allowed: paAuthored, Builders: []relay.BuilderID{relay.BuilderSDKEligibility}},
@@ -122,6 +126,10 @@ var paLegOwnership = func() map[relay.Key]relay.Rule {
 		k("cdex-task-signal", relay.RoleRequester, relay.DirectionResponse, relay.OutcomeAnswered):        {Allowed: paRelayed},
 		k("pas-subscription-signal", relay.RoleRequester, relay.DirectionResponse, relay.OutcomeAnswered): {Allowed: paRelayed},
 		k("pas-subscription-notify", relay.RoleRequester, relay.DirectionResponse, relay.OutcomeAnswered): {Allowed: paRelayed},
+		// The payer's expansion, and its answer to an error report, reach the
+		// DTR client exactly: no gateway reads or edits either.
+		k("dtr-valueset-expand", relay.RoleRequester, relay.DirectionResponse, relay.OutcomeAnswered):         {Allowed: paRelayed},
+		k("dtr-questionnaire-error-log", relay.RoleRequester, relay.DirectionResponse, relay.OutcomeAnswered): {Allowed: paRelayed},
 
 		// Recipient to its participant's system, carrying the network's
 		// request. A CDS Hooks request is relayed exactly. A
@@ -181,27 +189,40 @@ var paLegOwnership = func() map[relay.Key]relay.Rule {
 		// does at a provider. The subscriber's half comes with the release
 		// that serves it.
 		k("pas-subscription-subscribe", relay.RoleRecipient, relay.DirectionRequest, relay.OutcomeCarried): paSubscriptionRekeyed,
+		// A DTR client's $expand and error report go to the payer's own DTR
+		// base exactly.
+		k("dtr-valueset-expand", relay.RoleRecipient, relay.DirectionRequest, relay.OutcomeCarried):         {Allowed: paRelayed},
+		k("dtr-questionnaire-error-log", relay.RoleRecipient, relay.DirectionRequest, relay.OutcomeCarried): {Allowed: paRelayed},
 
 		// Recipient to the network, answering. Patient-authored answers are
 		// the gateway's own messages; eligibility is the
 		// gateway's own answer from the payer's records, or the payer's answer
 		// relayed when the payer declares its own endpoint; the others are the
-		// participant's answer, relayed.
+		// participant's answer, relayed: on the CDS Hooks, DTR, PAS, relayed
+		// eligibility and CDex submission legs, exactly, or without a Location
+		// its system answered with (E-24).
 		k("coverage-eligibility", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered): {
-			Allowed: []relay.Ownership{relay.OwnershipAuthored, relay.OwnershipRelayed}, Builders: []relay.BuilderID{relay.BuilderSDKEligibility},
+			Allowed:  []relay.Ownership{relay.OwnershipAuthored, relay.OwnershipRelayed, relay.OwnershipEdited},
+			Edits:    []relay.EditID{relay.EditAnswerLocationRemove},
+			Builders: []relay.BuilderID{relay.BuilderSDKEligibility},
 		},
-		k("crd-order-dispatch", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered):      {Allowed: paRelayed},
-		k("crd-order-select", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered):        {Allowed: paRelayed},
-		k("dtr-questionnaire-fetch", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered): {Allowed: paRelayed},
-		k("patient-dtr", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered):             {Allowed: paAuthored, Builders: []relay.BuilderID{relay.BuilderSDKPatientDTR}},
-		k("pas-claim", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered):               {Allowed: paRelayed},
-		k("pas-claim-update", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered):        {Allowed: paRelayed},
+		k("crd-order-dispatch", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered):      paLocationRemoved,
+		k("crd-order-select", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered):        paLocationRemoved,
+		k("dtr-questionnaire-fetch", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered): paLocationRemoved,
+		// The payer's expansion and its answer to an error report are its own
+		// messages, relayed exactly or without a Location its system answered
+		// with (E-24); nothing may author one.
+		k("dtr-valueset-expand", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered):         paLocationRemoved,
+		k("dtr-questionnaire-error-log", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered): paLocationRemoved,
+		k("patient-dtr", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered):                 {Allowed: paAuthored, Builders: []relay.BuilderID{relay.BuilderSDKPatientDTR}},
+		k("pas-claim", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered):                   paLocationRemoved,
+		k("pas-claim-update", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered):            paLocationRemoved,
 		// An inquiry's answer is the payer's own message, relayed. No builder is
 		// listed: this leg has never rebuilt an answer, so nothing may author one.
-		k("pas-claim-inquire", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered): {Allowed: paRelayed},
-		// A submission's answer is the payer's own message, relayed; nothing may
-		// author one.
-		k("cdex-attachment-submit", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered): {Allowed: paRelayed},
+		k("pas-claim-inquire", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered): paLocationRemoved,
+		// A submission's answer is the payer's own message, relayed, or without
+		// its Location (E-24); nothing may author one.
+		k("cdex-attachment-submit", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered): paLocationRemoved,
 		// The provider's answer to the Task is its own message, relayed; nothing
 		// may author one.
 		k("cdex-attachment-request", relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeAnswered): {Allowed: paRelayed},
@@ -229,15 +250,20 @@ var paLegOwnership = func() map[relay.Key]relay.Rule {
 	// frame. A requester that did not cannot receive it: the gateway checks
 	// the error under this key, then answers with its own refusal under the
 	// refused key, so the participant's bytes never leave it unsealed.
-	for _, leg := range []string{"cdex-attachment-request", "cdex-attachment-submit", "cdex-task-signal", "cdex-task-status", "cdex-task-subscribe", "coverage-eligibility", "crd-order-dispatch", "crd-order-select", "dtr-questionnaire-fetch", "pas-claim", "pas-claim-inquire", "pas-claim-update", "pas-subscription-notify", "pas-subscription-signal", "pas-subscription-subscribe"} {
+	for _, leg := range []string{"cdex-attachment-request", "cdex-attachment-submit", "cdex-task-signal", "cdex-task-status", "cdex-task-subscribe", "coverage-eligibility", "crd-order-dispatch", "crd-order-select", "dtr-questionnaire-error-log", "dtr-questionnaire-fetch", "dtr-valueset-expand", "pas-claim", "pas-claim-inquire", "pas-claim-update", "pas-subscription-notify", "pas-subscription-signal", "pas-subscription-subscribe"} {
 		m[k(leg, relay.RoleRecipient, relay.DirectionResponse, relay.OutcomeUpstreamError)] = relay.Rule{Allowed: paRelayed}
 	}
 	return m
 }()
 
 var (
-	paRelayed  = []relay.Ownership{relay.OwnershipRelayed}
-	paAuthored = []relay.Ownership{relay.OwnershipAuthored}
+	paRelayed = []relay.Ownership{relay.OwnershipRelayed}
+	// paLocationRemoved is a participant's answer relayed exactly, or without
+	// the Location its system answered with (E-24). The rule cannot see the
+	// answer's headers: that a Location was stated is relayedAnswer's to
+	// check (statesLocation), and the removal changes no byte either way.
+	paLocationRemoved = relay.Rule{Allowed: []relay.Ownership{relay.OwnershipRelayed, relay.OwnershipEdited}, Edits: []relay.EditID{relay.EditAnswerLocationRemove}}
+	paAuthored        = []relay.Ownership{relay.OwnershipAuthored}
 	// paAuthoredOrTransformed and paTransform are the gateway's own message,
 	// as built or carried to another IG line by the registered transform.
 	paAuthoredOrTransformed = []relay.Ownership{relay.OwnershipAuthored, relay.OwnershipEdited}

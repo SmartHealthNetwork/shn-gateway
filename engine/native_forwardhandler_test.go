@@ -18,8 +18,8 @@ import (
 // own system. Eligibility, the federated query and patient-authored DTR are
 // answered by engine handlers and never reach it.
 var paForwardedLegs = []string{
-	"cdex-attachment-submit", "crd-order-dispatch", "crd-order-select", "dtr-questionnaire-fetch",
-	"pas-claim", "pas-claim-inquire", "pas-claim-update",
+	"cdex-attachment-submit", "crd-order-dispatch", "crd-order-select", "dtr-questionnaire-error-log", "dtr-questionnaire-fetch",
+	"dtr-valueset-expand", "pas-claim", "pas-claim-inquire", "pas-claim-update",
 }
 
 // TestNativeResponder_HandleForwardsThroughItsWorkstream: the native

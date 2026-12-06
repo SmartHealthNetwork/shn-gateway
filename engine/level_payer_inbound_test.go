@@ -57,9 +57,12 @@ type levelPayer struct {
 	envelope func([]byte) []byte
 	// coding, when set, is the Content-Encoding each leg is posted under,
 	// through the route as mounted with its content coding (codedRoute).
-	coding   string
-	findings []ConformanceFinding
-	skipped  []ObserverEvent
+	coding string
+	// answerMax, when set, is the answer limit the Hub states on each leg
+	// (shnsdk.AnswerMaxBytesHeader), as it forwards its requester's.
+	answerMax string
+	findings  []ConformanceFinding
+	skipped   []ObserverEvent
 	// sideRecord are the events naming a decision this gateway's own record
 	// could not hold (pend.decision-not-recorded).
 	sideRecord []ObserverEvent
@@ -267,6 +270,9 @@ func (p *levelPayer) sendFramed(t *testing.T, leg string, headers map[string]str
 	}
 	r := httptest.NewRequest(http.MethodPost, "/substrate/inbound", bytes.NewReader(raw))
 	r.Header.Set("X-Hub-Assertion", base64.StdEncoding.EncodeToString(as))
+	if p.answerMax != "" {
+		r.Header.Set(shnsdk.AnswerMaxBytesHeader, p.answerMax)
+	}
 	if p.ctx != nil {
 		r = r.WithContext(p.ctx)
 	}

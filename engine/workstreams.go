@@ -188,7 +188,8 @@ func compiledRouteScopes() []routeScope {
 // RouteScopeResources are the FHIR resource types the provider ingress
 // routes of this build's workstreams take a scope on, sorted, each once: the
 // ones its boot rule (CheckProviderIngressScopes) holds a registered scope's
-// spelling to.
+// spelling to, or, on a type whose route came in a minor release, warns of
+// (ProviderBootWarnedScopeResources).
 func RouteScopeResources() []string {
 	var out []string
 	for _, s := range compiledRouteScopes() {
@@ -200,6 +201,45 @@ func RouteScopeResources() []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// routeScopeResourcesWarned are the resource types a provider route takes a
+// scope on whose misspelled scope a provider's gateway still starts with,
+// each with the release from which it will not: the type's route came in a
+// minor release, and a client registration that started before it must
+// start after it. The gateway warns at start-up instead, naming the client
+// and the scope, and the scope permits nothing, so the route refuses the
+// client 403 at request time (ProviderBootRefusedScopeResources).
+var routeScopeResourcesWarned = map[string]string{
+	// A DTR client's ValueSet $expand, from shn-gateway v1.19.0.
+	"ValueSet": "v2.0.0",
+}
+
+// ProviderBootRefusedScopeResources are the resource types of
+// RouteScopeResources a provider's gateway refuses to start with a misspelled
+// scope on (CheckProviderIngressScopes); ProviderBootWarnedScopeResources are
+// the others, which it warns of at start-up, each until the release
+// ProviderBootRefusalRelease names.
+func ProviderBootRefusedScopeResources() []string {
+	return slices.DeleteFunc(RouteScopeResources(), func(r string) bool {
+		_, warned := routeScopeResourcesWarned[r]
+		return warned
+	})
+}
+
+// ProviderBootWarnedScopeResources: see ProviderBootRefusedScopeResources.
+func ProviderBootWarnedScopeResources() []string {
+	return slices.DeleteFunc(RouteScopeResources(), func(r string) bool {
+		_, warned := routeScopeResourcesWarned[r]
+		return !warned
+	})
+}
+
+// ProviderBootRefusalRelease is the release from which a provider's gateway
+// refuses to start with a misspelled scope on resource, "" when it already
+// does or resource is no route's.
+func ProviderBootRefusalRelease(resource string) string {
+	return routeScopeResourcesWarned[resource]
 }
 
 // catalogFor is the leg catalog of the compiled-in workstream whose content is

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	shnsdk "github.com/SmartHealthNetwork/shn-sdk"
 
@@ -60,6 +61,9 @@ var AnswerHeaderNotCarriedValues = func() []string {
 	for _, name := range addressHeaderNames {
 		out = append(out, name+":"+AnswerHeaderValueNotCarriable, name+":"+AnswerHeaderOverFrameLimit, name+":"+AnswerHeaderOverAnswerLimit)
 	}
+	// The edit signal, framed to a requester that reads it, is never left out
+	// for room (frameAnswer), only as a list longer than a frame states.
+	out = append(out, shnsdk.FrameHeaderEdited+":"+AnswerHeaderValueNotCarriable)
 	return out
 }()
 
@@ -97,6 +101,32 @@ type statedAnswer struct {
 	// answer, read by the requester's gateway, and never written to a
 	// participant (about leaves them out).
 	address map[string]string
+	// edits are the registered edits this gateway made on the answer it
+	// frames, by id in the order made (relay.Payload.Edits): stated in the
+	// frame's edit signal (shnsdk.FrameHeaderEdited) to a requester that
+	// declares shnsdk.RequestFrameV1Hdr (editedFrameValue).
+	edits []relay.EditID
+}
+
+// editedFrameValue is the edit signal an answer's frame states for edits, and
+// whether it states one: the ids comma-separated, each from this gateway's
+// own record of the answer, and none when there are none. A list
+// shnsdk.ParseFrameEdited would not read (more than shnsdk.MaxFrameEdits
+// edits) is not stated either, and notCarried records it
+// (edited:value-not-carriable).
+func editedFrameValue(edits []relay.EditID) (v string, ok bool, notCarried []string) {
+	if len(edits) == 0 {
+		return "", false, nil
+	}
+	ids := make([]string, len(edits))
+	for i, id := range edits {
+		ids[i] = string(id)
+	}
+	v = strings.Join(ids, ",")
+	if _, err := shnsdk.ParseFrameEdited(v); err != nil {
+		return "", false, []string{shnsdk.FrameHeaderEdited + ":" + AnswerHeaderValueNotCarriable}
+	}
+	return v, true, nil
 }
 
 // builtAnswer is what an answer this gateway built states: 200 and no header.

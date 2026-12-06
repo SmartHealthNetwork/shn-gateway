@@ -904,7 +904,7 @@ func eligibilityRequestPayer(sub eligibilitySubmission, sor eligibilitySoRRead) 
 		} `json:"insurance"`
 	}
 	if err := decodeMessage(sub.request, &req); err != nil {
-		return nil, false, http.StatusBadRequest, "parse eligibility request failed", ""
+		return nil, false, http.StatusBadRequest, string(reasonEligibilityUnreadable), ""
 	}
 	scope := newEligibilityScope(req.Contained, sub.entries, sor)
 	insurer, insurerUnresolved, status, msg := scope.payer(req.Insurer)

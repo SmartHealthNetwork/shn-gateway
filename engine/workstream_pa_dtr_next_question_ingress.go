@@ -258,8 +258,10 @@ func (g *Gateway) handleDTRNextQuestionIngress(w http.ResponseWriter, r *http.Re
 		if addr.family == "" {
 			// Routed by its issuer, the round names no address, so the
 			// payer's gateway need not read one: framed DTR operations are
-			// enough, as for the package itself.
+			// enough, as for the package itself. A round's canonicals are
+			// matched by their url and version.
 			refusal = g.issuerRoundPayerRefusal
+			exchangeOf(ctx).issuerMatch(ExchangeIssuerMatchCanonical)
 		}
 		if status, msg, reason := refusal(addr.payer); status != 0 {
 			refuse(RefusalRouting, status, msg, reason)

@@ -2,8 +2,8 @@
 
 What a real HAPI validator lane answered, from three local validator lanes, one each for the 2.0,
 2.1 and 2.2 contract lines. Every recording here was captured again on 2026-11-28 from HAPI FHIR
-9.0.0 lanes (`hapiproject/hapi` `v9.0.0-1`): its own requests re-sent in recorded order by a replay
-script, the answers kept as the lane sent them. The earlier captures were through an exact-bytes
+9.0.0 lanes (`hapiproject/hapi` `v9.0.0-1`): its own requests re-sent to the lane in recorded
+order, the answers kept as the lane sent them. The earlier captures were through an exact-bytes
 recording proxy: the `asked` recordings on 2026-10-19 from HAPI FHIR 8.12.0 lanes, once the PDex IG
 had left the lanes, their requests sent by the Kit's copy of the qualifier (`kit/validatorwarm`),
 which the platform repository fences byte-identical to the gateway's; the `certify-warm` recordings

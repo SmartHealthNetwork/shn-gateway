@@ -23,6 +23,12 @@ const (
 	// (Edit.HeaderInputs), the core checks the value by the edit's id
 	// (headerVerifiers), and the edit is made only by HeaderEdited.
 	EditKindSetHeader EditKind = "set-header"
+	// EditKindRemoveHeader removes one named header from the answer a
+	// recipient's gateway relays into the network, and changes no byte of the
+	// body: the row names the header (Edit.Header), one of the closed list a
+	// removal may remove (RemovableHeaders), and the edit is made only by
+	// HeaderRemoved. It takes no inputs: it writes no value.
+	EditKindRemoveHeader EditKind = "remove-header"
 	// EditKindRewriteQuery rewrites one parameter of the query of a request
 	// the gateway forwards to its own participant's system, and changes no
 	// byte of the body: the core checks the rewrite by the edit's id
@@ -59,7 +65,9 @@ type Edit struct {
 	DropsAnswerHeaders []string
 	// Header is the one header an EditKindSetHeader edit sets, as it is
 	// written: one of the closed list of headers a header edit may set
-	// (EditableHeaders). Empty for every other kind.
+	// (EditableHeaders); or the one header an EditKindRemoveHeader edit
+	// removes, one of the closed list a removal may remove
+	// (RemovableHeaders). Empty for every other kind.
 	Header string
 	// HeaderInputs name the facts an EditKindSetHeader edit's value is made
 	// from (HeaderInputs keys), the ones the core's check of that edit reads
@@ -82,6 +90,16 @@ var editableHeaders = []string{"Location"}
 // EditableHeaders returns the headers a header edit may set, in order.
 func EditableHeaders() []string { return slices.Clone(editableHeaders) }
 
+// removableHeaders are the headers of a participant's answer a header removal
+// may remove: a closed list of addresses into the answering participant's
+// own system, which the network removes at the participant boundary rather
+// than carry where the requester cannot reach them. A header that describes
+// the body or the exchange is never one. A new one is a reviewed change here.
+var removableHeaders = []string{"Location"}
+
+// RemovableHeaders returns the headers a header removal may remove, in order.
+func RemovableHeaders() []string { return slices.Clone(removableHeaders) }
+
 // hasVerifier reports whether the core holds a check of header edit id.
 func hasVerifier(id EditID) bool {
 	v, ok := headerVerifiers[id]
@@ -97,9 +115,10 @@ const ETagHeader = "ETag"
 // (EditKindSetHeader) whose id the core does not check, or that is not one
 // listed header of an answer with the core's inputs and no path, or that
 // drops a header: it changes no byte of the body, so the
-// ETag still names the bytes the caller receives, and is kept. A row of any
-// other kind names no header and no verifier. It reads rows and changes
-// nothing.
+// ETag still names the bytes the caller receives, and is kept. A header
+// removal (EditKindRemoveHeader) is held to the same, with the removable
+// headers and no inputs. A row of any other kind names no header and no
+// verifier. It reads rows and changes nothing.
 func ValidateEdits(rows []Edit) error {
 	closed := map[EditID]bool{}
 	for _, id := range editIDs {
@@ -119,6 +138,15 @@ func ValidateEdits(rows []Edit) error {
 		}
 		if e.Kind == EditKindSetHeader {
 			if err := validateHeaderEdit(e); err != nil {
+				return err
+			}
+			continue
+		}
+		if (e.Kind == EditKindRemoveHeader) != slices.Contains(headerRemovals, e.ID) {
+			return fmt.Errorf("edit %s: a header removal's row, and only one, is of kind %s", e.ID, EditKindRemoveHeader)
+		}
+		if e.Kind == EditKindRemoveHeader {
+			if err := validateHeaderRemoval(e); err != nil {
 				return err
 			}
 			continue
@@ -163,6 +191,29 @@ func validateHeaderEdit(e Edit) error {
 		return fmt.Errorf("header edit %s names a JSON path: it changes no byte of the body", e.ID)
 	case len(e.DropsAnswerHeaders) != 0:
 		return fmt.Errorf("header edit %s drops %v: it changes no byte of the body, so the answer's headers still describe it", e.ID, e.DropsAnswerHeaders)
+	}
+	return nil
+}
+
+// validateHeaderRemoval reports why e cannot be an EditKindRemoveHeader row:
+// its id is a header removal (headerRemovals), and it removes one header a
+// removal may remove (removableHeaders), spelled as listed, from the answer a
+// recipient's gateway relays into the network, takes no inputs, names no JSON
+// path, and drops no other header: the body is unchanged, so its ETag is kept.
+func validateHeaderRemoval(e Edit) error {
+	switch {
+	case e.Kind != EditKindRemoveHeader || !slices.Contains(headerRemovals, e.ID):
+		return fmt.Errorf("edit %s is not a header removal", e.ID)
+	case e.Role != RoleRecipient || e.Direction != DirectionResponse:
+		return fmt.Errorf("header removal %s is not made on the answer a recipient's gateway relays into the network", e.ID)
+	case !slices.Contains(removableHeaders, e.Header):
+		return fmt.Errorf("header removal %s removes %q, not a header a removal may remove %v", e.ID, e.Header, removableHeaders)
+	case len(e.HeaderInputs) != 0:
+		return fmt.Errorf("header removal %s names inputs: it writes no value", e.ID)
+	case len(e.Paths) != 0:
+		return fmt.Errorf("header removal %s names a JSON path: it changes no byte of the body", e.ID)
+	case len(e.DropsAnswerHeaders) != 0:
+		return fmt.Errorf("header removal %s drops %v: it changes no byte of the body, so the answer's headers still describe it", e.ID, e.DropsAnswerHeaders)
 	}
 	return nil
 }

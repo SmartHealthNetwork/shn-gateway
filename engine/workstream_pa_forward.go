@@ -46,6 +46,12 @@ func (paWorkstream) forward(leg string) forwardHandler {
 		return func(n *nativeResponder, ctx context.Context, _, _, _, _ string, in relay.Body, _ []byte) (LegResult, error) {
 			return n.forwardCDexSubmit(ctx, in)
 		}
+	case "dtr-valueset-expand":
+		// A DTR client's $expand, delivered under the payer system's DTR
+		// base exactly (workstream_pa_dtr_terminology.go).
+		return forwardDTRCanonicalCallNative(pathDTRExpand, "DTR $expand")
+	case "dtr-questionnaire-error-log":
+		return forwardDTRCanonicalCallNative(pathDTRErrorLog, "DTR $log-questionnaire-errors")
 	}
 	return nil
 }

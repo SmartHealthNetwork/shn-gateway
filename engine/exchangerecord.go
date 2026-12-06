@@ -23,8 +23,11 @@ package engine
 // The facts are noted where the engine learns them (the leg's round trip, the
 // response leg it builds, the call to its participant's own system, a check
 // that refuses, the registered edits a transmit applied) on a recorder the wrapper puts on the request context. A
-// recorder that is absent (ExchangeObserved unset, or a handler driven without
-// the wrapper) makes every note a no-op.
+// recorder is kept on every such call, observed or not, since the mark a
+// refusal carries on the wire is read from its settlement (refusalMarkOf);
+// with ExchangeObserved unset the record is settled for that mark and never
+// emitted. A recorder that is absent (a handler driven without the wrapper)
+// makes every note a no-op.
 
 import (
 	"context"
@@ -91,6 +94,21 @@ type ExchangeRecord struct {
 	// routed line when the answer was carried as sent, or the line a bridge
 	// wrote it at (E-08). Recorded by the DTR ingress; "" elsewhere.
 	AnswerLine string
+	// IssuerMatch is how a call at the provider's plain DTR base, which names
+	// no payer, was routed by the record of which payer issued each
+	// questionnaire canonical this gateway carried (ExchangeIssuerMatches):
+	// ExchangeIssuerMatchCanonical when each canonical it named that the record
+	// held was matched by its url and version (one the record does not hold
+	// names no payer and is passed over), ExchangeIssuerMatchURL when one it
+	// named with no version was matched by its url alone, across every version
+	// recorded.
+	// Routing by issuer knows only the issuers this gateway recorded, so a
+	// url-only match names the payer whose packages carried the url, even if
+	// another payer issues it too. Recorded for a $next-question round, a
+	// ValueSet $expand and a $log-questionnaire-errors report once the record
+	// names its one payer, even if the call is then refused because that
+	// payer is not a registered one, from v1.19.0; "" for every other call.
+	IssuerMatch string
 	// Sender and Recipient are the leg's holder ids. This gateway's own is
 	// always set (the sender of an ingress call, the recipient of an inbound
 	// leg); the other side's is set once the leg is verified, so an inbound
@@ -147,8 +165,10 @@ type ExchangeRecord struct {
 	// Backend is the call to this gateway's participant's own system the
 	// answer came from: the operation forwarded to it or, where none was, the
 	// last read of its system of record (a read after the operation does not
-	// replace it); nil when its system was not called. BackendCalls counts
-	// every call made.
+	// replace it); nil when its system was not called. A CRD request answered
+	// with a failed CDS service listing read another request made has that
+	// read's class, with no status and no latency. BackendCalls counts every
+	// call made.
 	Backend      *BackendCall
 	BackendCalls int
 	// BackendResends names, for each call to the participant's own system its
@@ -296,6 +316,27 @@ type ExchangeRecord struct {
 	// unless it is refused for its own size.
 	// Content-free; not a metric dimension. Evolving.
 	AnswerHeadersNotCarried []string
+	// RequestHeadersNotCarried names each preference of the participant's
+	// request (its Prefer, Accept or _format) that was not carried to the
+	// recipient, with why (RequestHeaderNotCarriedValues, each at most once):
+	// never its value. The request goes through without it, never refused.
+	// Content-free; not a metric dimension. Evolving.
+	RequestHeadersNotCarried []string
+	// AnswerEditsStated are the registered edits the answering side's gateway
+	// stated it made on the answer it relayed (shnsdk.FrameHeaderEdited), each
+	// by its id, as stated and in the order stated: disclosed to the
+	// participant's system in EditedHeader before this gateway's own.
+	// AnswerEditsUnregistered are those of them this gateway's registry does
+	// not hold: disclosed by id, as stated, since it has no name for them.
+	// Content-free; not a metric dimension. Evolving.
+	AnswerEditsStated, AnswerEditsUnregistered []string
+	// AnswerEditsNotParsed counts the tokens of an edit signal the answering
+	// side's gateway stated that this gateway could not parse as edit ids
+	// (more than shnsdk.MaxFrameEdits, or an id form it does not know): each
+	// disclosed to the participant's system in EditedHeader as stated, after
+	// this gateway's own. The access line's answerEditsNotParsed.
+	// Content-free; not a metric dimension. Evolving.
+	AnswerEditsNotParsed int
 	// ReadsFailed is the error class (BackendErrorClasses) of each read of the
 	// participant's system of record that failed while the answer was still
 	// built from what could be read, one per failed read, in read order: what
@@ -542,6 +583,22 @@ type exchangeRecorderKey struct{}
 type exchangeRecorder struct {
 	mu  sync.Mutex
 	rec ExchangeRecord
+	// statedEdits are the edits the answering side's gateway stated on the
+	// answer this gateway last read (statedEditsRead), held until the answer
+	// is written to its participant: the record names them only once they
+	// are disclosed (answerEditsDisclosed), never for an answer refused after
+	// it was read.
+	statedEdits []string
+	// notParsedEdits are the tokens of an edit signal the answering side's
+	// gateway stated that this gateway could not parse (readStatedEdited),
+	// held with statedEdits until disclosed after this gateway's own.
+	notParsedEdits []string
+	// unforwardedPreferences are the frame names of the preferences an
+	// inbound request frame states that no forward to this gateway's
+	// participant's system has carried yet (requestPreferencesFramed,
+	// requestPreferencesForwarded); left at the exchange's 2xx answer, each
+	// is recorded as RequestHeaderRecipientAnsweredFromRecords.
+	unforwardedPreferences []string
 	// tally follows the leg's findings at observe (module3_finding_tally.go); nil at
 	// every other level.
 	tally *legTally
@@ -560,6 +617,14 @@ type exchangeRecorder struct {
 	guardReason           refusalReason
 	// self is the party this gateway is.
 	self string
+	// markOnly is set on a route that keeps no exchange record
+	// (markRefusals): the recorder settles a refusal's mark and is never
+	// emitted, and the answer is marked by its header alone.
+	markOnly bool
+	// noRuleSite is the site that declared the next refusal written under
+	// this recorder names no rule by design (namesNoRule); the write takes
+	// it (refusalMarkOf), so it covers that one refusal only.
+	noRuleSite noRuleSite
 	// attested is set once a refusal has been attested to the Hub: the outcome
 	// it settled is final (refusedAttested).
 	attested bool
@@ -776,6 +841,25 @@ func (x *exchangeRecorder) settle(outcome, by, rule, stage string, named ...refu
 // answerLine records the line the answer the gateway wrote back is written in.
 func (x *exchangeRecorder) answerLine(token string) {
 	x.with(func() { x.rec.AnswerLine = token })
+}
+
+// The values ExchangeRecord.IssuerMatch takes, from v1.19.0.
+const (
+	// ExchangeIssuerMatchCanonical: each canonical the call named that the
+	// record held was matched by its url and version.
+	ExchangeIssuerMatchCanonical = "canonical"
+	// ExchangeIssuerMatchURL: a canonical the call named with no version was
+	// matched by its url alone, across every version recorded.
+	ExchangeIssuerMatchURL = "url"
+)
+
+// ExchangeIssuerMatches is the closed list ExchangeRecord.IssuerMatch draws
+// from, when it is set.
+var ExchangeIssuerMatches = []string{ExchangeIssuerMatchCanonical, ExchangeIssuerMatchURL}
+
+// issuerMatch records how the call was routed by its issuer.
+func (x *exchangeRecorder) issuerMatch(m string) {
+	x.with(func() { x.rec.IssuerMatch = closed(ExchangeIssuerMatches, m) })
 }
 
 // ExchangeOwnerships is the closed list ExchangeRecord.Ownership draws from:
@@ -1048,6 +1132,54 @@ func (x *exchangeRecorder) answerHeaderNotCarried(value string) {
 	})
 }
 
+// requestHeaderNotCarried records a preference of the participant's request
+// that was left out, and why (one of RequestHeaderNotCarriedValues).
+func (x *exchangeRecorder) requestHeaderNotCarried(value string) {
+	x.with(func() {
+		if !slices.Contains(x.rec.RequestHeadersNotCarried, value) {
+			x.rec.RequestHeadersNotCarried = append(x.rec.RequestHeadersNotCarried, value)
+		}
+	})
+}
+
+// requestPreferencesFramed notes the preferences an inbound request frame
+// states (their frame names), for the leg's forward to carry.
+func (x *exchangeRecorder) requestPreferencesFramed(names []string) {
+	x.with(func() { x.unforwardedPreferences = slices.Clone(names) })
+}
+
+// requestPreferencesForwarded notes that the leg's forward to the
+// participant's system has carried the request's preferences
+// (applyRequestPreferences), each sent or recorded.
+func (x *exchangeRecorder) requestPreferencesForwarded() {
+	x.with(func() { x.unforwardedPreferences = nil })
+}
+
+// statedEditsRead holds the edits an answer's frame states the answering
+// side's gateway made, on the answer this gateway has just read: ids, and the
+// tokens of a signal it could not parse (notParsed); nil clears them, as a
+// leg begins.
+func (x *exchangeRecorder) statedEditsRead(ids, notParsed []string) {
+	x.with(func() { x.statedEdits, x.notParsedEdits = slices.Clone(ids), slices.Clone(notParsed) })
+}
+
+// statedAnswerEdits are the edits statedEditsRead holds.
+func (x *exchangeRecorder) statedAnswerEdits() (ids, notParsed []string) {
+	x.with(func() { ids, notParsed = slices.Clone(x.statedEdits), slices.Clone(x.notParsedEdits) })
+	return ids, notParsed
+}
+
+// answerEditsDisclosed records the stated edits (ids) disclosed on the answer
+// written to the participant, those of them this gateway's registry does not
+// hold, and the count of tokens disclosed as stated that it could not parse.
+func (x *exchangeRecorder) answerEditsDisclosed(ids, unregistered []string, notParsed int) {
+	x.with(func() {
+		x.rec.AnswerEditsStated = slices.Clone(ids)
+		x.rec.AnswerEditsUnregistered = slices.Clone(unregistered)
+		x.rec.AnswerEditsNotParsed = notParsed
+	})
+}
+
 // editNotMade records that an edit was not made, and why (one of
 // EditNotMadeValues).
 func (x *exchangeRecorder) editNotMade(why string) {
@@ -1132,6 +1264,22 @@ func exchangeOfWriter(w http.ResponseWriter) *exchangeRecorder {
 // ownFailure settles this gateway's own internal failure: other, never a
 // refusal, even after a leg of the same call was answered.
 func (x *exchangeRecorder) ownFailure() { x.decided(ExchangeOther, "", "") }
+
+// answerUnusable settles this gateway's own failure to use a leg's answer
+// (a scenario's expectation of it unmet, or its own write of what it
+// says failed): other, as ownFailure, unless a refusal or another outcome
+// is already settled for the call, or a check refused after it, which
+// stays the call's.
+func (x *exchangeRecorder) answerUnusable() {
+	if x == nil {
+		return
+	}
+	var outcome, guard string
+	x.with(func() { outcome, guard = x.outcome, x.guardRule })
+	if (outcome == "" || outcome == ExchangeAnswered) && guard == "" {
+		x.ownFailure()
+	}
+}
 
 // refused settles a refusal by this gateway on rule. A fidelity refusal is
 // settled by refusedFidelity, which names its stage.
@@ -1255,8 +1403,8 @@ func (x *exchangeRecorder) since(now func() time.Time, start time.Time) time.Dur
 // A read made on the way to the forward (the CDS service listing) is not that
 // answer: the system has been asked nothing to act on yet. It is what decides
 // whether a responder's failure to authorize its answer is attested delivered,
-// so a gateway with no recorder gets the plain 502, which claims less, not
-// more.
+// so a handler driven with no recorder gets the plain 502, which claims less,
+// not more. Every mounted route has a recorder, observed or not.
 func (x *exchangeRecorder) systemAnswered() bool {
 	answered := false
 	x.with(func() { answered = x.forwarded && x.rec.Backend != nil && x.rec.Backend.Status != 0 })
@@ -1336,6 +1484,28 @@ func (x *exchangeRecorder) read(status int, latency time.Duration, class string)
 			x.rec.Backend = &BackendCall{Status: status, Latency: latency, ErrorClass: class}
 		}
 	})
+}
+
+// readOfAnother notes that the request was answered with another request's
+// read of the participant's own system, which failed with class (the CDS
+// service listing's failure, remembered for cdsServiceListingRetryAfter, or
+// the read it waited for): the failure is its system's for this request too.
+// It made no call, so BackendCalls does not count one, and its Backend, until
+// an operation is forwarded, is that read's class with no status and no
+// latency.
+func (x *exchangeRecorder) readOfAnother(class string) {
+	x.with(func() {
+		if !x.forwarded {
+			x.rec.Backend = &BackendCall{ErrorClass: class}
+		}
+	})
+}
+
+// endedWaiting notes that the request ended while it waited for another
+// request's read of the participant's own system: it was cut short waiting on
+// that system, as a call of its own would be, and nothing refused it.
+func (x *exchangeRecorder) endedWaiting() {
+	x.with(func() { x.cut = true })
 }
 
 // stage times one stage of an inbound leg's answer: it returns the call that
@@ -1703,6 +1873,10 @@ var hubRules = map[string]string{
 	"authz token's custodian is not the recipient":                     RefusalAuthority,
 	"an involved patient's authz token names another custodian":        RefusalAuthority,
 	"authz token names a custodian on a leg that is not consent-gated": RefusalAuthority,
+	// Where the network requires a custodian on a consent-gated leg, a token
+	// naming none is refused too.
+	"authz token names no custodian on a consent-gated leg":                       RefusalAuthority,
+	"an involved patient's authz token names no custodian on a consent-gated leg": RefusalAuthority,
 	"replay detected": RefusalReplay,
 	// Routing, and transient: the network cannot carry this body right now.
 	"large envelope budget exhausted":        RefusalRouting,
@@ -1720,8 +1894,10 @@ var hubRules = map[string]string{
 	"response leg transaction-type mismatch": RefusalIntegrity,
 	"audit append failed":                    RefusalAudit,
 	"request body too large":                 RefusalRouting,
-	"response body too large":                RefusalRouting,
-	"response audit append failed":           RefusalAudit,
+	// The Hub's refusal of an answer over the network's limit: limit, as
+	// every refusal of an answer for its size (answerSizeRule).
+	"response body too large":      answerSizeRule,
+	"response audit append failed": RefusalAudit,
 	// Routing, and transient: a Hub instance that has not yet read the
 	// network's membership once since it started routes nothing, refusing
 	// before it reads the envelope (the platform's readiness gate in front of
@@ -1784,6 +1960,12 @@ func hubRefusalOutcome(e *hubRefusalError) (outcome, by, rule string) {
 	switch {
 	case strings.HasPrefix(reason, "involved patients refused"):
 		return ExchangeRefused, RefusedByHub, RefusalAuthority
+	case reason == hubReasonEnvelopeBudget && e.afterDelivery():
+		// The Hub had no room to hold the recipient's answer (502, delivered):
+		// a refusal of an answer for room, on limit like every one
+		// (answerSizeRule). The same reason on a request it had no room for
+		// (503, nothing delivered) stays routing (hubRules).
+		return ExchangeRefused, RefusedByHub, answerSizeRule
 	case reason == "unknown transaction type":
 		// Refused before forwarding, the leg is not one the network routes; on
 		// the answer, the recipient answered with the wrong leg.
@@ -1836,10 +2018,10 @@ func (x *exchangeRecorder) legOutcome(err error) {
 		x.decided(ExchangeUnreachable, "", "")
 	case errors.As(err, &hr):
 		x.decided(hubRefusalOutcome(hr))
-	case errors.As(err, &lost) && lost.tooLarge:
-		// This gateway refused the answer for its size: its own refusal,
-		// whichever role sent the leg.
-		x.decided(ExchangeRefused, x.self, RefusalRouting)
+	case errors.As(err, &lost) && (lost.tooLarge || lost.atCapacity):
+		// This gateway refused the answer for its size, or for the room to
+		// hold it: its own refusal, whichever role sent the leg.
+		x.decided(ExchangeRefused, x.self, answerSizeRule)
 	case errors.As(err, &lost) && lost.cause == "the Hub's answer could not be read":
 		// A read that failed on the way back: transport, not integrity.
 		x.decided(ExchangeOther, "", "")
@@ -1959,12 +2141,12 @@ func (g *Gateway) recordExchange(route, direction string, h http.HandlerFunc) ht
 			m(dir, 1)
 			defer m(dir, -1)
 		}
-		if g.cfg.ExchangeObserved == nil {
-			h(w, r)
-			return
-		}
+		// The record is kept whether or not anything observes it: the mark a
+		// refusal carries on the wire is read from its settlement
+		// (refusalMarkOf), and never depends on how the gateway is observed.
+		observed := g.cfg.ExchangeObserved != nil
 		x := &exchangeRecorder{self: g.exchangeParty(direction), now: g.exchangeClock}
-		if g.conformance().Level() == EnforcementObserve {
+		if observed && g.conformance().Level() == EnforcementObserve {
 			x.tally = &legTally{}
 		}
 		x.rec.Start = g.exchangeClock()
@@ -1994,7 +2176,9 @@ func (g *Gateway) recordExchange(route, direction string, h http.HandlerFunc) ht
 		rr.Body = body
 		panicked := true
 		defer func() {
-			g.emitExchange(x, ew, body, panicked)
+			if observed {
+				g.emitExchange(x, ew, body, panicked)
+			}
 		}()
 		h(ew, rr)
 		panicked = false
@@ -2092,6 +2276,8 @@ func (g *Gateway) emitExchange(x *exchangeRecorder, w *exchangeWriter, body *cou
 		rec.Network = &n
 	}
 	hubOut, hubSince := x.hubOut, x.hubSince
+	unforwarded := slices.Clone(x.unforwardedPreferences)
+	rec.RequestHeadersNotCarried = slices.Clone(rec.RequestHeadersNotCarried)
 	outcome, by, rule, appStatus, guardRule := x.outcome, x.party, x.rule, x.appStatus, x.guardRule
 	stage, guardStage := x.refusalStage, x.guardStage
 	reason, guardReason := x.reason, x.guardReason
@@ -2133,42 +2319,29 @@ func (g *Gateway) emitExchange(x *exchangeRecorder, w *exchangeWriter, body *cou
 	} else if appStatus != 0 && rec.Status == http.StatusOK {
 		rec.Status = appStatus
 	}
+	if rec.Status/100 == 2 && outcome != ExchangeRefused {
+		// The leg was answered, its status as answered (a framed answer's,
+		// not the 200 the frame went to the Hub under), with no forward to
+		// carry the preferences its request frame states: answered from the
+		// participant's own records, or by an answer this gateway built. A
+		// refusal answered nothing.
+		for _, name := range unforwarded {
+			if v := name + ":" + RequestHeaderRecipientAnsweredFromRecords; !slices.Contains(rec.RequestHeadersNotCarried, v) {
+				rec.RequestHeadersNotCarried = append(rec.RequestHeadersNotCarried, v)
+			}
+		}
+	}
 	rec.CorrelationID = boundedID(rec.CorrelationID)
 	if rec.Trace == rec.CorrelationID {
 		rec.Trace = ""
 	}
-	ok := rec.Status/100 == 2
-	switch {
-	case panicked:
-		outcome, by, rule, stage, reason = ExchangeOther, "", "", "", ""
-	case guardRule != "" && !ok:
-		// A check refused after the last settled outcome, and the answer
-		// says so.
-		outcome, by, rule, stage, reason = ExchangeRefused, x.self, guardRule, guardStage, guardReason
-	case outcome == ExchangeAnswered && !ok:
-		// The leg was answered, and this gateway answered its caller with an
-		// error anyway: its own refusal, on a rule nothing named.
-		outcome, by, rule, stage, reason = ExchangeRefused, x.self, ExchangeOther, "", ""
-	case outcome != "":
-	case ok:
-		outcome = ExchangeAnswered
-	case rec.Status/100 == 4:
-		outcome, by, rule, reason = ExchangeRefused, x.self, ExchangeOther, ""
-	default:
-		outcome = ExchangeOther
-	}
-	if outcome == ExchangeRefused && (by == "" || by == x.self) && (rule == "" || rule == ExchangeOther) && backendFailed {
-		// This gateway answered with its own refusal, naming no rule, because
-		// its participant's system did not answer usably (its service listing
-		// could not be read, or its error answer could not be sent to a
-		// requester without a message frame): the failure is upstream.
-		outcome, by, rule = ExchangeUpstreamError, "", ""
-	}
-	if backendCancelled && outcome != ExchangeAnswered {
-		// A call to the participant's system was cut short because the
-		// request ended: whatever refused it, it was not that system.
-		outcome, by, rule = ExchangeOther, "", ""
-	}
+	s := settleCall(callFacts{
+		status: rec.Status, panicked: panicked, self: x.self,
+		outcome: outcome, by: by, rule: rule, stage: stage, reason: reason,
+		guardRule: guardRule, guardStage: guardStage, guardReason: guardReason,
+		backendFailed: backendFailed, backendCancelled: backendCancelled,
+	})
+	outcome, by, rule, stage, reason = s.outcome, s.by, s.rule, s.stage, s.reason
 	rec.Outcome = closed(ExchangeOutcomes, outcome)
 	if rec.Outcome == ExchangeRefused {
 		rec.RefusedBy, rec.Rule = closed(RefusalParties, by), closed(RefusalRules, rule)

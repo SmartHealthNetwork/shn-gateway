@@ -163,6 +163,12 @@ func (g *Gateway) handleInbound(w http.ResponseWriter, r *http.Request) {
 	// The payer's own binding of the member, when it differs from the leg
 	// token's patient, is named on the answer's involved list (involved.go).
 	r = r.WithContext(g.withInvolvedCollector(r.Context(), env.Metadata.TransactionType))
+	// The answer is held to the limit the leg's requester reads, as the Hub
+	// states it (answerlimit.go); one over 8 MiB holds the body budget until
+	// it is written.
+	answerCtx, freeAnswer := g.withAnswerAllowance(r.Context(), r, env.Metadata.TransactionType)
+	defer freeAnswer()
+	r = r.WithContext(answerCtx)
 
 	// Per-hop transport auth: the Hub's X-Hub-Assertion was verified at the top of
 	// this handler; the bound authz token below is the AUTHORITY check (AI-11) —
@@ -292,6 +298,20 @@ func (g *Gateway) handleInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r = r.WithContext(withRequestFrameSubscribe(r.Context(), subscribe))
+	// A request frame may carry the requester's preferences (Prefer, Accept,
+	// format), on any leg, for the leg's forward to this gateway's
+	// participant's system (requestpreferences.go).
+	preferences, notCarried, status, msg := inboundFramePreferences(env.Metadata.TransactionType, payload)
+	if status != 0 {
+		x.refusing(frameRefusalRule(status))
+		g.refuseInboundRequest(w, r, env, tok, status, msg)
+		return
+	}
+	for _, value := range notCarried {
+		x.requestHeaderNotCarried(value)
+	}
+	x.requestPreferencesFramed(preferences.names())
+	r = r.WithContext(withRequestPreferences(r.Context(), preferences))
 
 	// A leg that states its requester names the sender the network
 	// authenticated to this gateway's participant's system on every call

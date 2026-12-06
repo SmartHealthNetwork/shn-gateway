@@ -45,6 +45,8 @@ const (
 	reasonPatientCarriesNoMember    refusalReason = msgPatientCarriesNoMember
 	reasonRequestTooLarge           refusalReason = errRequestTooLarge
 	reasonEnvelopeTooLarge          refusalReason = errRequestTooLarge + ": sealed for the network"
+	// A request body that could not be read whole (readIngressBody).
+	reasonBodyUnread refusalReason = "read body failed"
 )
 
 // Routing with no recipient.
@@ -62,7 +64,7 @@ const (
 func coreRefusalReasons() []refusalReason {
 	return []refusalReason{
 		reasonIngressAuthentication, reasonScopeTaskCreate, reasonScopeTaskRead, reasonScenarioCaller, reasonRecipientKeyNotUsable,
-		reasonUnsupportedCoding, reasonPatientUnidentifiable, reasonRequestPatientsUnreadable, reasonMemberNamesNoOne, reasonPatientCarriesNoMember, reasonRequestTooLarge, reasonEnvelopeTooLarge,
+		reasonUnsupportedCoding, reasonPatientUnidentifiable, reasonRequestPatientsUnreadable, reasonMemberNamesNoOne, reasonPatientCarriesNoMember, reasonRequestTooLarge, reasonEnvelopeTooLarge, reasonBodyUnread,
 		reasonNoPayerRouter, reasonNoPayerIdentifier, reasonCoverageNamesTwoPayers, reasonUnregisteredPayer,
 		reasonNoCoverageOnFile, reasonMemberCoverageTwoPayers, reasonNoSharedLine,
 	}

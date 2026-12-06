@@ -176,8 +176,11 @@ func (g *Gateway) handleFederatedQueryIngress(w http.ResponseWriter, r *http.Req
 	if gr := g.validateGoverned(answerCtx, findingContextFrom(answerCtx), g.validatorForLine(""), answer, "ingress", "", "", false); gr.Status != 0 {
 		switch {
 		case gr.NoLane:
+			// The gateway's own failure, not a refusal of the answer.
+			exchangeOf(r.Context()).ownFailure()
 			refuse(http.StatusInternalServerError, "no FHIR validator lane configured for this leg")
 		case gr.Status == http.StatusInternalServerError:
+			exchangeOf(r.Context()).ownFailure()
 			refuse(http.StatusInternalServerError, "validator unavailable")
 		default:
 			refuse(http.StatusBadGateway, gr.Msg)

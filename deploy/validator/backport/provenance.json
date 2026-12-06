@@ -36,7 +36,7 @@
       "output_war_sha256": "e50faa8c32762e5bd6c5f9b009f77cfae74349baf5a7a450f1d2dd9a66684c59"
     }
   },
-  "patched_source_sha256": "d8914aa341cd9ebe2414ec8a06b48fe975780b0fc9c1355d1451f3fc1f7fccd9",
+  "patched_source_sha256": "7123ab1ded450123635539eefe030bd5f38b0858cc2f8b5d58510e623123448e",
   "primitive_regexes_source_sha256": "b0e595bf1ced4bc14fee48fa58bc4af8c3446b60c8a4d951a2ce3d93876b82c7",
   "regex_timeout_source_sha256": "8372619facf152c831901c50ec3fe165e66047634bee039415ebcb7fb9cb43a0",
   "regex_upstream_commit": "28e9fac6d79dd535a7d9ec4620bfa4543652aabf",

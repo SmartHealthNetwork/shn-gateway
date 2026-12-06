@@ -30,7 +30,7 @@ func (n *nativeResponder) forwardsEligibility() bool { return n.paNative().eligi
 
 // forwardEligibility carries the network's coverage-eligibility request
 // exactly to the payer's own endpoint and returns its answer: a 2xx answer
-// relayed exactly, a non-2xx answer as the payer's error for verbatim relay,
+// relayed exactly, or without its Location (E-24), a non-2xx answer as the payer's error for verbatim relay,
 // or an error when the payer's system gave no answer. Nothing is answered in
 // the payer's place.
 func (n *nativeResponder) forwardEligibility(ctx context.Context, request []byte) (LegResult, error) {
@@ -42,7 +42,11 @@ func (n *nativeResponder) forwardEligibility(ctx context.Context, request []byte
 	if bad.Status != 0 {
 		return bad, nil
 	}
-	return LegResult{Response: relay.Exact(up.body, up.contentType), AnswerStatus: up.status, AnswerHeaders: up.headers}, nil
+	relayed, err := relayedAnswer(up, up.contentType)
+	if err != nil {
+		return LegResult{}, err
+	}
+	return LegResult{Response: relayed, AnswerStatus: up.status, AnswerHeaders: up.headers}, nil
 }
 
 // eligibilityForwarder is the occupant that carries coverage-eligibility to
@@ -317,7 +321,8 @@ func (n *nativeResponder) dtrBaseAt(line string) (string, bool) {
 
 // forwardDTROperation sends a framed DTR operation's own input to the payer's
 // system at path, exactly or with the adaptive addresses this payer issued
-// restored (E-13), and relays the answer exactly.
+// restored (E-13), and relays the answer exactly, or without its Location
+// (E-24).
 func (n *nativeResponder) forwardDTROperation(ctx context.Context, contract string, in relay.Body, path string, leg, label string) (LegResult, error) {
 	request, err := restoredRequest(in, "application/fhir+json", n.adaptiveRestore(ctx, in))
 	if err != nil {
@@ -337,7 +342,11 @@ func (n *nativeResponder) forwardDTROperation(ctx context.Context, contract stri
 	if bad.Status != 0 {
 		return bad, nil // upstream non-2xx → relayable LegResult (Response carries the body)
 	}
-	return LegResult{Response: relay.Exact(up.body, up.contentType), AnswerStatus: up.status, AnswerHeaders: up.headers,
+	relayed, err := relayedAnswer(up, up.contentType)
+	if err != nil {
+		return LegResult{}, err
+	}
+	return LegResult{Response: relayed, AnswerStatus: up.status, AnswerHeaders: up.headers,
 		AddressHeaders: n.addressHeaders(ctx, in, up.body)}, nil
 }
 

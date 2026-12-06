@@ -271,8 +271,9 @@ func TestPAIngress_ARecipientKeyNotUsableIsRefusedOnAuthentication(t *testing.T)
 				registerEncKey(t, env.originator.cfg.Reg, env.payerID, keys[name])
 				rec := httptest.NewRecorder()
 				env.originator.ingressRoute(RouteCRD)(rec, env.crdIngressRequest(t))
-				if rec.Code != http.StatusBadGateway || string(bytes.TrimSpace(rec.Body.Bytes())) != recipientKeyNotUsableBody {
-					t.Fatalf("answer %d %s, want 502 %s", rec.Code, rec.Body.String(), recipientKeyNotUsableBody)
+				// The body as it was; the rule is its mark.
+				if rec.Code != http.StatusBadGateway || string(bytes.TrimSpace(rec.Body.Bytes())) != recipientKeyNotUsableBody || rec.Header().Get(RefusalHeader) != RefusalAuthentication {
+					t.Fatalf("answer %d %s marked %q, want 502 %s marked %s", rec.Code, rec.Body.String(), rec.Header().Get(RefusalHeader), recipientKeyNotUsableBody, RefusalAuthentication)
 				}
 				if strings.Contains(rec.Body.String(), "X25519") || strings.Contains(rec.Body.String(), "order") {
 					t.Fatalf("the answer carries the cryptographic detail: %s", rec.Body.String())

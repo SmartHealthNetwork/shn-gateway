@@ -59,7 +59,8 @@ func (g *Gateway) handleEligibilityIngress(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "parse eligibility request failed: " + err.Error()})
+		exchangeOf(r.Context()).refusingFor(unreadableRule(err), reasonEligibilityUnreadable)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": string(reasonEligibilityUnreadable) + ": " + err.Error()})
 		return
 	}
 	if len(subs) > maxEligibilityBatch {
@@ -83,7 +84,8 @@ func (g *Gateway) handleEligibilityIngress(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "parse member failed" + eligibilityBatchAt(subs, i)})
+			exchangeOf(r.Context()).refusingFor(unreadableRule(err), reasonEligibilityMemberUnreadable)
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": string(reasonEligibilityMemberUnreadable) + eligibilityBatchAt(subs, i)})
 			return
 		}
 		// An id that names one Patient by structure but is not a FHIR id
@@ -118,6 +120,11 @@ func (g *Gateway) handleEligibilityIngress(w http.ResponseWriter, r *http.Reques
 	recipient, status, msg, reason := g.eligibilityRecipient(r.Context(), subs, members)
 	if status != 0 {
 		exchangeOf(r.Context()).routedFor(status, reason)
+		if status == http.StatusBadRequest {
+			// The members the request is routed by cannot be read one way
+			// only (eligibilityRequestPayer): it names no payer.
+			exchangeOf(r.Context()).refusedFor(RefusalRouting, reasonEligibilityUnreadable)
+		}
 		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
@@ -179,8 +186,11 @@ func (g *Gateway) handleEligibilityIngress(w http.ResponseWriter, r *http.Reques
 	if gr := g.validateGoverned(answerCtx, findingContextFrom(answerCtx), g.validatorForLine(""), answer, "ingress", "", "", false); gr.Status != 0 {
 		switch {
 		case gr.NoLane:
+			// The gateway's own failure, not a refusal of the answer.
+			exchangeOf(r.Context()).ownFailure()
 			refuse(http.StatusInternalServerError, "no FHIR validator lane configured for this leg")
 		case gr.Status == http.StatusInternalServerError:
+			exchangeOf(r.Context()).ownFailure()
 			refuse(http.StatusInternalServerError, "validator unavailable")
 		default:
 			refuse(http.StatusBadGateway, gr.Msg)

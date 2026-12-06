@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/SmartHealthNetwork/shn-gateway/engine/relay"
+	vocab "github.com/SmartHealthNetwork/shn-gateway/recording"
 	shnsdk "github.com/SmartHealthNetwork/shn-sdk"
 )
 
@@ -183,6 +184,7 @@ func (b chainBridge) carryDTRAnswer(ctx context.Context, answer []byte, contentT
 	// refusing, at every level.
 	steps := chainFor("pa.dtr", source, target)
 	if steps == nil {
+		exchangeOf(ctx).refusingFidelity(vocab.RefusalStageBuild)
 		return noDTRAnswer, "", http.StatusBadGateway, dtrAnswerNotCarried(target, "no registered DTR chain from "+source)
 	}
 	var reports []LossReport
@@ -200,12 +202,15 @@ func (b chainBridge) carryDTRAnswer(ctx context.Context, answer []byte, contentT
 		if errors.As(err, &refused) {
 			g.observe(ObserverEvent{Kind: "leg.failed", Direction: "answer", LegType: x.LegType,
 				CorrelationID: x.CorrelationID, Counterpart: x.Counterpart, Detail: refused.err.Error()})
+			exchangeOf(ctx).refusingFidelity(vocab.RefusalStageBuild)
 			return noDTRAnswer, "", adaptFailureStatus(refused.err), dtrAnswerNotCarried(target, refused.err.Error())
 		}
+		exchangeOf(ctx).refusingFidelity(vocab.RefusalStageBuild)
 		return noDTRAnswer, "", http.StatusBadGateway, dtrAnswerNotCarried(target, "its parameter names could not be read")
 	}
 	sent, err := relay.Transmit(renamed, relay.Check(dtrAnswerKey))
 	if err != nil {
+		exchangeOf(ctx).refusingFidelity(vocab.RefusalStageVerify)
 		return noDTRAnswer, "", http.StatusBadGateway, dtrAnswerNotCarried(target, "its parameter names could not be read")
 	}
 	fc.Edit = relay.EditDTRAnswerLineNames
@@ -217,10 +222,16 @@ func (b chainBridge) carryDTRAnswer(ctx context.Context, answer []byte, contentT
 		// answer) refuses too, but says so: the answer was never judged.
 		reason := "the check at that line could not run: " + r.Msg
 		if r.Status == http.StatusUnprocessableEntity {
+			// The edit's own output failed its check: a fidelity refusal of
+			// SHN's edit, verified after it was built.
+			exchangeOf(ctx).refusingFidelity(vocab.RefusalStageVerify)
 			reason = "it is not valid at that line once carried across"
 			if len(r.Issues) > 0 {
 				reason += ": " + strings.Join(r.Issues, "; ")
 			}
+		} else {
+			// The check could not run: the gateway's own failure.
+			exchangeOf(ctx).ownFailure()
 		}
 		return noDTRAnswer, "", r.Status, dtrAnswerNotCarried(target, reason)
 	}
@@ -228,6 +239,7 @@ func (b chainBridge) carryDTRAnswer(ctx context.Context, answer []byte, contentT
 		ev := transformedObserverEvent(reports)
 		ev.Direction, ev.CorrelationID, ev.LegType, ev.Counterpart = "answer", x.CorrelationID, x.LegType, x.Counterpart
 		if err := g.recordTransformed(ev, x, "pa.dtr", source, target, steps, reports, answer, sent); err != nil {
+			exchangeOf(ctx).ownFailure()
 			return noDTRAnswer, "", http.StatusBadGateway, dtrAnswerNotCarried(target, err.Error())
 		}
 	}

@@ -42,7 +42,10 @@ import (
 // the network's registry attests for it, space-separated, when it has any.
 // On a payer's attachment request it names the payer that sent the Task, so a
 // provider's release decision need not rest on the Task's own requester; on a
-// provider's PAS request, the provider that sent it. The gateway sets it alone
+// provider's request to a payer (a CRD hook, PAS, eligibility, DTR's
+// questionnaire requests, a documentation submission), the provider that sent
+// it. The read of a payer's CDS service listing serves every CRD leg rather
+// than the one that started it, and names no one. The gateway sets it alone
 // and never reads it from a caller.
 const RequesterHeader = "X-SHN-Requester"
 

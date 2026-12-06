@@ -209,6 +209,7 @@ func (g *Gateway) notePASPayer(note pasPayerNote, leg, corrID string) {
 // is the plain base's document. A base naming no registered payer is 404.
 func (g *Gateway) handlePASBaseSmartConfig(w http.ResponseWriter, r *http.Request) {
 	if _, _, ok := g.pasBasePayer(r); !ok {
+		exchangeOf(r.Context()).refusedFor(RefusalRouting, reasonPASBaseNoPayer)
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": errPASBaseNoPayer})
 		return
 	}

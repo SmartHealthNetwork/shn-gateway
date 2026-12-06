@@ -242,6 +242,25 @@ def run_build(command, timeout=1200):
             signal.signal(signal.SIGTERM, previous)
 
 
+TOMCAT_JARS_CONTEXT_PREFIX = "tomcat-jars=docker-image://"
+
+
+def tomcat_jars_context():
+    """The tomcat-jars build context from SHN_TOMCAT_JARS_CONTEXT, or None when unset.
+
+    Unset, the build fetches the Tomcat jars itself, each against its pin. Set, it names an
+    image by digest the build reads them from instead; BuildBackport checks the same pins.
+    """
+    value = os.environ.get("SHN_TOMCAT_JARS_CONTEXT", "")
+    if not value:
+        return None
+    image = value[len(TOMCAT_JARS_CONTEXT_PREFIX):] if value.startswith(TOMCAT_JARS_CONTEXT_PREFIX) else ""
+    name, _, digest = image.partition("@sha256:")
+    if not name or "@" in name or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        raise ValueError("SHN_TOMCAT_JARS_CONTEXT must be tomcat-jars=docker-image://<image>@sha256:<64 hex>")
+    return value
+
+
 def ensure(source, cache_root, platform):
     # BuildKit's target platform selects both source and compiler stages.
     wanted = request(source, platform, platform)
@@ -258,8 +277,10 @@ def ensure(source, cache_root, platform):
         staging = temporary / "output"
         # The context is the source's parent, as for the validator image: the
         # same COPY and RUN, so one daemon compiles the WAR once for both.
+        jars = tomcat_jars_context()
         command = ["docker", "build", "--platform", platform, "--progress", "plain",
                    "-f", str(source / "Dockerfile"),
+                   *(["--build-context", jars] if jars else []),
                    "--output", f"type=local,dest={staging}", str(source.parent)]
         (temporary / "command.json").write_bytes(canonical(command))
         code = run_build(command)

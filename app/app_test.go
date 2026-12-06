@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -2784,6 +2785,61 @@ func TestLoadConfig_PayerDavinciBackendHeaders(t *testing.T) {
 			_, err := load(map[string]string{"PAYER_DAVINCI_BACKEND_HEADERS": row.value})
 			if err == nil || !strings.Contains(err.Error(), "PAYER_DAVINCI_BACKEND_HEADERS") || !strings.Contains(err.Error(), row.want) {
 				t.Fatalf("want a boot error naming PAYER_DAVINCI_BACKEND_HEADERS and %q, got %v", row.want, err)
+			}
+		})
+	}
+	// A header the gateway sets itself that the boot does not refuse is
+	// dropped, never sent, and named in a boot warning, in any case and
+	// beside a routing header that is kept.
+	for _, row := range []struct{ name, value, canon string }{
+		{"the requester statement", "X-SHN-Requester: provider-x", "X-Shn-Requester"},
+		{"the requester statement, any case", `x-shn-requester: provider-x; identifiers="http://hl7.org/fhir/sid/us-npi|1234567893"`, "X-Shn-Requester"},
+		{"the edit disclosure", "X-SHN-Edited: E-11", "X-Shn-Edited"},
+		{"a subscriber's if-match", `If-Match: W/"1"`, "If-Match"},
+		{"a subscriber's prefer", "Prefer: return=minimal", "Prefer"},
+	} {
+		t.Run("dropped with a warning: "+row.name, func(t *testing.T) {
+			cfg, err := load(map[string]string{"PAYER_DAVINCI_BACKEND_HEADERS": "X-Route-Key: plan-7, " + row.value})
+			if err != nil {
+				t.Fatalf("want the boot to go on, got %v", err)
+			}
+			if _, kept := cfg.PayerDavinciBackendHeaders[row.canon]; kept || cfg.PayerDavinciBackendHeaders.Get("X-Route-Key") != "plan-7" {
+				t.Fatalf("headers %v, want X-Route-Key alone", cfg.PayerDavinciBackendHeaders)
+			}
+			lines := backendHeaderDroppedLines(cfg)
+			if len(lines) != 1 || !strings.Contains(lines[0], "WARNING PAYER_DAVINCI_BACKEND_HEADERS names "+row.canon) || !strings.Contains(lines[0], "dropped") {
+				t.Fatalf("boot warnings %q, want one naming %s dropped", lines, row.canon)
+			}
+		})
+	}
+	t.Run("dropped with a warning: only headers the gateway sets", func(t *testing.T) {
+		cfg, err := load(map[string]string{"PAYER_DAVINCI_BACKEND_HEADERS": "X-SHN-Requester: a, Prefer: b"})
+		if err != nil {
+			t.Fatalf("want the boot to go on, got %v", err)
+		}
+		if len(cfg.PayerDavinciBackendHeaders) != 0 || len(backendHeaderDroppedLines(cfg)) != 2 {
+			t.Fatalf("headers %v and warnings %q, want none kept and two warnings", cfg.PayerDavinciBackendHeaders, backendHeaderDroppedLines(cfg))
+		}
+	})
+	t.Run("dropped and repeated", func(t *testing.T) {
+		if _, err := load(map[string]string{"PAYER_DAVINCI_BACKEND_HEADERS": "Prefer: a, prefer: b"}); err == nil || !strings.Contains(err.Error(), "repeated") {
+			t.Fatalf("want a boot error naming Prefer repeated, got %v", err)
+		}
+	})
+	// Every header the gateway sets on a request to the partner's system
+	// (engine.BackendRequestHeaders), a name added to that list included,
+	// either refuses the boot or is dropped with a warning: never kept.
+	for _, name := range engine.BackendRequestHeaders() {
+		t.Run("never kept: the gateway's own "+name, func(t *testing.T) {
+			cfg, err := load(map[string]string{"PAYER_DAVINCI_BACKEND_HEADERS": name + ": configured"})
+			if err != nil {
+				if !strings.Contains(err.Error(), name+" is reserved") {
+					t.Fatalf("want a boot error naming %s reserved, or the boot to go on, got %v", name, err)
+				}
+				return
+			}
+			if _, kept := cfg.PayerDavinciBackendHeaders[name]; kept || !slices.Contains(cfg.PayerDavinciBackendHeadersDropped, name) {
+				t.Fatalf("headers %v, dropped %v: want %s dropped", cfg.PayerDavinciBackendHeaders, cfg.PayerDavinciBackendHeadersDropped, name)
 			}
 		})
 	}

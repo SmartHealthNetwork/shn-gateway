@@ -1433,3 +1433,37 @@ func TestNew_IngressWithoutBaseRefusesToStart(t *testing.T) {
 		t.Fatalf("an ingress with no base: want New refused, got %v", err)
 	}
 }
+
+// The token endpoint's refusals are marked by the site that refuses, never
+// by their text: an assertion with no jti and one whose jti was already spent
+// answer the same RFC 6749 body, "missing or replayed jti", but the first is
+// authentication and only the spent one (the one-time-use record's own
+// answer) is replay. The body and its content type are as they were: the
+// header alone marks them.
+func TestIngressToken_AMissingAndAReplayedJtiAreMarkedApart(t *testing.T) {
+	key, pub := newTestClientKey(t)
+	s := newTestAuthServer(t, "br-provider", pub, "ES384")
+	now := ingressFixedClock()()
+	const body = `{"error":"invalid_client","error_description":"missing or replayed jti"}` + "\n"
+	want := func(t *testing.T, name string, a string, mark string) {
+		t.Helper()
+		w := postToken(t, http.HandlerFunc(s.handleToken), a)
+		if w.Code != http.StatusUnauthorized || w.Body.String() != body || w.Header().Get("Content-Type") != "application/json" {
+			t.Fatalf("%s: %d %q %s, want 401 application/json %s", name, w.Code, w.Header().Get("Content-Type"), w.Body.String(), body)
+		}
+		if m := w.Header().Values(RefusalHeader); len(m) != 1 || m[0] != mark {
+			t.Fatalf("%s: marked %q, want %q", name, m, mark)
+		}
+	}
+	noJti := validClaims("br-provider", s.tokenURL(), now)
+	delete(noJti, "jti")
+	want(t, "no jti", mintAssertion(t, key, jwt.SigningMethodES384, noJti), RefusalAuthentication)
+
+	spent := validClaims("br-provider", s.tokenURL(), now)
+	spent["jti"] = "spent-once"
+	a := mintAssertion(t, key, jwt.SigningMethodES384, spent)
+	if w := postToken(t, http.HandlerFunc(s.handleToken), a); w.Code != http.StatusOK {
+		t.Fatalf("first use: %d %s", w.Code, w.Body.String())
+	}
+	want(t, "a spent jti", a, RefusalReplay)
+}

@@ -207,19 +207,23 @@ func (r pasResultResponder) Handle(context.Context, string, string, string, []by
 }
 
 // A payer's gateway answers the DTR and PAS legs only with its
-// participant's own answer, relayed as sent: ownership admits nothing else on
-// them, so an answer this gateway built is refused before any egress check
-// could read it, and those legs carry no such check. Were ownership ever to
-// admit a built answer on one of them, this row fails, and the leg needs its
-// built answer's egress check back first.
+// participant's own answer, relayed as sent, or without the Location its
+// system answered with (E-24), a removal that changes no byte of the body:
+// ownership admits nothing else on them, so an answer this gateway built is
+// refused before any egress check could read it, and those legs carry no such
+// check. Were ownership ever to admit a built answer, or any other edit, on
+// one of them, this row fails, and the leg needs its built answer's egress
+// check back first.
 func TestPayerAnswersAreAdmittedOnlyAsRelayed(t *testing.T) {
 	raw := pasBundleWithResponse(t, []byte(assemblyRealPending), []byte(assemblyRealTerminal))
 	for _, leg := range []string{"dtr-questionnaire-fetch", "pas-claim", "pas-claim-update", "pas-claim-inquire"} {
 		t.Run(leg, func(t *testing.T) {
-			// The rule itself: relayed, and nothing else (no edit, no builder).
+			// The rule itself: relayed, or edited by E-24 alone (no other
+			// edit, no builder).
 			rule := relay.LegOwnership()[answerKey(leg, relay.OutcomeAnswered)]
-			if !slices.Equal(rule.Allowed, []relay.Ownership{relay.OwnershipRelayed}) || len(rule.Edits) != 0 || len(rule.Builders) != 0 || len(rule.InputEdits) != 0 {
-				t.Fatalf("the answer rule is %+v, want relayed only", rule)
+			if !slices.Equal(rule.Allowed, []relay.Ownership{relay.OwnershipRelayed, relay.OwnershipEdited}) ||
+				!slices.Equal(rule.Edits, []relay.EditID{relay.EditAnswerLocationRemove}) || len(rule.Builders) != 0 || len(rule.InputEdits) != 0 {
+				t.Fatalf("the answer rule is %+v, want relayed, or edited by E-24 alone", rule)
 			}
 			if _, err := relay.Transmit(relayedResponse(raw), relay.Check(answerKey(leg, relay.OutcomeAnswered))); err != nil {
 				t.Fatalf("the participant's relayed answer was refused: %v", err)

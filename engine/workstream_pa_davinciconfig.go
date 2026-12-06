@@ -62,6 +62,8 @@ func buildDavinciConfiguration(baseURL, holderID string, declared []string) ([]b
 func (g *Gateway) handleDavinciConfiguration(w http.ResponseWriter, _ *http.Request) {
 	b, err := buildDavinciConfiguration(g.cfg.IngressBaseURL, g.cfg.HolderID, g.declaredContractVersions())
 	if err != nil {
+		// The gateway's own fault: marked so, the text answer kept.
+		w.Header().Set(RefusalHeader, RefusalMarkFault)
 		http.Error(w, "davinci-configuration build failed", http.StatusInternalServerError)
 		return
 	}

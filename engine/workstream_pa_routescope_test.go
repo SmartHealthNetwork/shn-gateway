@@ -114,6 +114,10 @@ var paRouteRequests = []paRouteRequest{
 	{"attachment at a payer's address", http.MethodPost, "/cdex/payer/payer", scopeAttachment, "system/QuestionnaireResponse.c"},
 	{"attachment at a payer's operation", http.MethodPost, "/cdex/payer/payer/$submit-attachment", scopeAttachment, "system/DocumentReference.write"},
 	{"CDex payers", http.MethodGet, "/cdex/payers", scopeCDexPayers, "system/QuestionnaireResponse.write"},
+	{"DTR $expand", http.MethodPost, "/ValueSet/$expand", scopeDTRExpand, "system/ValueSet.r"},
+	{"DTR $expand at a payer's base", http.MethodPost, "/dtr/payer/payer/ValueSet/$expand", scopeDTRExpand, "system/ValueSet.read"},
+	{"DTR error report", http.MethodPost, "/Questionnaire/$log-questionnaire-errors", scopeDTR, "system/Questionnaire.read"},
+	{"DTR error report at a payer's base", http.MethodPost, "/dtr/payer/payer/Questionnaire/$log-questionnaire-errors", scopeDTR, "system/Questionnaire.rs"},
 }
 
 // wantScopeRefused: rec is route's 403 insufficient_scope, with the challenge
@@ -200,9 +204,9 @@ func TestPARouteScope_Wildcards(t *testing.T) {
 	}{
 		{"system/*.c", []string{"PAS submit", "PAS submit at a payer's base", "PAS payers", "eligibility", "attachment", "attachment at a payer's address", "attachment at a payer's operation", "CDex payers"}},
 		{"system/*.write", []string{"PAS submit", "PAS submit at a payer's base", "PAS payers", "eligibility", "attachment", "attachment at a payer's address", "attachment at a payer's operation", "CDex payers"}},
-		{"system/*.rs", []string{"DTR package", "DTR next-question", "DTR next-question at a payer's address", "PAS inquire", "PAS inquire at a payer's base", "PAS payers"}},
-		{"system/*.read", []string{"DTR package", "DTR next-question", "DTR next-question at a payer's address", "PAS inquire", "PAS inquire at a payer's base", "PAS payers"}},
-		{"system/*.*", []string{"DTR package", "DTR next-question", "DTR next-question at a payer's address", "PAS submit", "PAS submit at a payer's base", "PAS inquire", "PAS inquire at a payer's base", "PAS payers", "eligibility", "attachment", "attachment at a payer's address", "attachment at a payer's operation", "CDex payers"}},
+		{"system/*.rs", []string{"DTR package", "DTR next-question", "DTR next-question at a payer's address", "DTR $expand", "DTR $expand at a payer's base", "DTR error report", "DTR error report at a payer's base", "PAS inquire", "PAS inquire at a payer's base", "PAS payers"}},
+		{"system/*.read", []string{"DTR package", "DTR next-question", "DTR next-question at a payer's address", "DTR $expand", "DTR $expand at a payer's base", "DTR error report", "DTR error report at a payer's base", "PAS inquire", "PAS inquire at a payer's base", "PAS payers"}},
+		{"system/*.*", []string{"DTR package", "DTR next-question", "DTR next-question at a payer's address", "DTR $expand", "DTR $expand at a payer's base", "DTR error report", "DTR error report at a payer's base", "PAS submit", "PAS submit at a payer's base", "PAS inquire", "PAS inquire at a payer's base", "PAS payers", "eligibility", "attachment", "attachment at a payer's address", "attachment at a payer's operation", "CDex payers"}},
 		{"system/*.c?patient=x", nil},
 	} {
 		g := providerScopeGateway(t, pub, []string{row.wildcard})
@@ -228,13 +232,20 @@ func TestPARouteScope_Wildcards(t *testing.T) {
 func TestPARouteScope_DTRsOwnScopes(t *testing.T) {
 	priv, pub := newTestClientKey(t)
 	g := providerScopeGateway(t, pub, []string{"system/questionnaire.rs", "system/valueset.rs", "system/library.rs"})
+	admitted := 0
 	for _, route := range paRouteRequests {
-		if route.scope.reason != scopeDTR.reason {
+		if route.scope.reason != scopeDTR.reason && route.scope.reason != scopeDTRExpand.reason {
 			continue
 		}
+		admitted++
 		t.Run(route.name, func(t *testing.T) {
 			wantScopeAdmitted(t, providerCall(g, route.method, route.path, providerDirectBearer(t, priv, "", route.path)))
 		})
+	}
+	// The package, the rounds at two addresses, $expand and the error report
+	// at each of two: none of the DTR routes left out.
+	if admitted != 7 {
+		t.Fatalf("%d DTR routes, want 7", admitted)
 	}
 	t.Run("the IG's own scopes start", func(t *testing.T) {
 		if err := CheckProviderIngressScopes([]string{"system/questionnaire.rs", "system/valueset.rs", "system/library.rs"}, RouteScopeResources()); err != nil {
@@ -484,7 +495,7 @@ func TestPARouteScope_TheSMARTConfigurationAdvertisesEachRoutesScope(t *testing.
 		ProviderUmbrellaScope,
 		"system/Claim.read", "system/Claim.write", "system/CoverageEligibilityRequest.write",
 		"system/DocumentReference.write", "system/Questionnaire.read", "system/QuestionnaireResponse.write",
-		"system/Task.write",
+		"system/Task.write", "system/ValueSet.read",
 	}
 	if !slices.Equal(doc.Scopes, want) {
 		t.Fatalf("scopes_supported %q, want %q", doc.Scopes, want)

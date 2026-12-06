@@ -269,7 +269,8 @@ func (g *Gateway) handleScenario(w http.ResponseWriter, r *http.Request) {
 	case "notcovered":
 		memberID, ok = g.scenarioMember(w, r, "uc01-notcovered")
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), "unknown branch")})
+		exchangeOf(r.Context()).refusedFor(RefusalIntegrity, reasonScenarioUnknownBranch)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), string(reasonScenarioUnknownBranch))})
 		return
 	}
 	if !ok {
@@ -414,6 +415,7 @@ func (g *Gateway) handleScenario(w http.ResponseWriter, r *http.Request) {
 	}
 	covered, reason, err := shnsdk.ParseEligibilityResponse(crrJSON)
 	if err != nil {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "response parse failed")})
 		return
 	}
@@ -811,6 +813,7 @@ func (g *Gateway) runCRDThenDTROrder(w http.ResponseWriter, r *http.Request, mem
 	crdRespJSON := sent.Answer
 	answer, err := readOriginatedAnswer(crdRespJSON, srJSON)
 	if err != nil {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": withCarriedLegs(r.Context(), "card parse failed")})
 		return crdDtrResult{}, false
 	}
@@ -842,12 +845,14 @@ func (g *Gateway) runCRDThenDTROrder(w http.ResponseWriter, r *http.Request, mem
 		// short-circuit is a new terminal-success path, deferred fail-closed this
 		// slice. Distinct message — a real conformant payer is most likely to hit
 		// this branch.
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "PA already satisfied — short-circuit not yet implemented")})
 		return crdDtrResult{}, false
 	case !cov.PARequired():
 		// Generic: PA decision keys on the pa-needed axis. No PA (incl.
 		// pa-needed:conditional, which is NOT auth-needed/performpa) ⇒ this prefix
 		// (UC-03+) has nothing to submit; the no-PA path is UC-02's handleUC02, not here.
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "expected PA-required card")})
 		return crdDtrResult{}, false
 	}
@@ -932,6 +937,7 @@ func (g *Gateway) runCRDThenDTROrder(w http.ResponseWriter, r *http.Request, mem
 		// fault → 502 (the guard relocated from native.go's producer-side extract).
 		questionnaireJSON, err := extractQuestionnaireFromPackage(packageJSON)
 		if err != nil {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "fetched questionnaire package has no Questionnaire")})
 			return crdDtrResult{}, false
 		}
@@ -941,10 +947,12 @@ func (g *Gateway) runCRDThenDTROrder(w http.ResponseWriter, r *http.Request, mem
 		// questionnaire than the card claimed — reject to prevent canonical substitution.
 		fetchedURL, err := shnsdk.ParseQuestionnaireURL(questionnaireJSON)
 		if err != nil {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "fetched questionnaire url parse failed")})
 			return crdDtrResult{}, false
 		}
 		if fetchedURL != canonical {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "fetched questionnaire does not match advertised canonical")})
 			return crdDtrResult{}, false
 		}
@@ -957,6 +965,7 @@ func (g *Gateway) runCRDThenDTROrder(w http.ResponseWriter, r *http.Request, mem
 		// coverage information) when the payer returned one, else the order sent.
 		orderRef, ok := resourceRef(res.dtrOrder())
 		if !ok {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": withCarriedLegs(r.Context(), "order missing id")})
 			return crdDtrResult{}, false
 		}
@@ -1301,6 +1310,7 @@ func (g *Gateway) originateNoPACRD(w http.ResponseWriter, r *http.Request, membe
 
 	cov, err := crdCoverage(respJSON)
 	if err != nil {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": withCarriedLegs(r.Context(), "card parse failed")})
 		return
 	}
@@ -1396,7 +1406,8 @@ func (g *Gateway) handleUC03(w http.ResponseWriter, r *http.Request) {
 	case "line-carry":
 		g.handleUC03Bridge(w, r, "uc03-line-carry")
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), "unknown branch")})
+		exchangeOf(r.Context()).refusedFor(RefusalIntegrity, reasonScenarioUnknownBranch)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), string(reasonScenarioUnknownBranch))})
 	}
 }
 
@@ -1525,6 +1536,7 @@ func (g *Gateway) handleUC03Oxygen(w http.ResponseWriter, r *http.Request) {
 	// approval has one.
 	if decision.Decision == PASDecisionApproved {
 		if err := g.cfg.Store.StoreAuthNumber(res.orderRef, decision.Parsed.PreAuthRef); err != nil {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "holder write failed (auth number)")})
 			return
 		}
@@ -1706,6 +1718,7 @@ func (g *Gateway) handleUC03Bridge(w http.ResponseWriter, r *http.Request, scena
 	// approval has one.
 	if decision.Decision == PASDecisionApproved {
 		if err := g.cfg.Store.StoreAuthNumber(srRef, decision.Parsed.PreAuthRef); err != nil {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "holder write failed (auth number)")})
 			return
 		}
@@ -1841,6 +1854,7 @@ func (g *Gateway) handleUC07HCPCS(w http.ResponseWriter, r *http.Request) {
 	// approval has one.
 	if decision.Decision == PASDecisionApproved {
 		if err := g.cfg.Store.StoreAuthNumber(srRef, decision.Parsed.PreAuthRef); err != nil {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "holder write failed (auth number)")})
 			return
 		}
@@ -1938,6 +1952,7 @@ func (g *Gateway) handleUC04(w http.ResponseWriter, r *http.Request) {
 		}
 		if decision.Decision == PASDecisionApproved {
 			if err := g.cfg.Store.StoreAuthNumber(orderRef, decision.Parsed.PreAuthRef); err != nil {
+				exchangeOf(r.Context()).answerUnusable()
 				writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "holder write failed (auth number)")})
 				return
 			}
@@ -2040,10 +2055,12 @@ func (g *Gateway) handleUC04(w http.ResponseWriter, r *http.Request) {
 	}
 	pended, neededItems, err := shnsdk.ParsePendedResponse(pendedResp)
 	if err != nil {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "parse pended response failed")})
 		return
 	}
 	if !pended {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "expected pended response")})
 		return
 	}
@@ -2089,6 +2106,7 @@ func (g *Gateway) handleUC04(w http.ResponseWriter, r *http.Request) {
 		// it does not send observed.
 		exchangeOf(ctx).refusedFidelity(vocab.RefusalStageBuild)
 		g.observeOwnBuildRefused(res.recipient, "pas-claim-update", "supplemental report missing id")
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "supplemental report missing id")})
 		return
 	}
@@ -2214,6 +2232,7 @@ func (g *Gateway) handleUC04(w http.ResponseWriter, r *http.Request) {
 	}
 	if decision.Decision == PASDecisionApproved {
 		if err := g.cfg.Store.StoreAuthNumber(srRef, decision.Parsed.PreAuthRef); err != nil {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "holder write failed (auth number)")})
 			return
 		}
@@ -2288,7 +2307,8 @@ func (g *Gateway) handleUC05(w http.ResponseWriter, r *http.Request) {
 	case "", "consent", "noconsent":
 		// valid
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), "unknown branch")})
+		exchangeOf(r.Context()).refusedFor(RefusalIntegrity, reasonScenarioUnknownBranch)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": afterLegs(r.Context(), string(reasonScenarioUnknownBranch))})
 		return
 	}
 	// The branch selects the scenario persona first, so the member the request
@@ -2441,6 +2461,7 @@ func (g *Gateway) handleUC05(w http.ResponseWriter, r *http.Request) {
 	}
 	pended, neededItems, err := shnsdk.ParsePendedResponse(pendedResp)
 	if err != nil || !pended {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "expected pended response")})
 		return
 	}
@@ -2529,6 +2550,7 @@ func (g *Gateway) handleUC05(w http.ResponseWriter, r *http.Request) {
 		// failure, never a patient.
 		records, err := cdexRecordsBundle(recordsJSON)
 		if err != nil {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "federated response parse failed: "+err.Error())})
 			return
 		}
@@ -2547,6 +2569,7 @@ func (g *Gateway) handleUC05(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err != nil {
+				exchangeOf(r.Context()).answerUnusable()
 				writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "federated response parse failed: "+err.Error())})
 				return
 			}
@@ -2568,6 +2591,7 @@ func (g *Gateway) handleUC05(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err != nil {
+				exchangeOf(r.Context()).answerUnusable()
 				writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "federated response parse failed: "+err.Error())})
 				return
 			}
@@ -2681,6 +2705,7 @@ func (g *Gateway) handleUC05(w http.ResponseWriter, r *http.Request) {
 	}
 	if decision.Decision == PASDecisionApproved {
 		if err := g.cfg.Store.StoreAuthNumber(srRef, decision.Parsed.PreAuthRef); err != nil {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "holder write failed (auth number)")})
 			return
 		}

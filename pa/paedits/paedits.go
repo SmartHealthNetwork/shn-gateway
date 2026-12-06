@@ -1,5 +1,5 @@
 // Package paedits holds the Prior Authorization workstream's registered relay
-// edits (E-01 … E-14, E-16 … E-21 and E-23, apart from the retired E-03;
+// edits (E-01 … E-14 and E-16 … E-24, apart from the retired E-03;
 // E-15 is not used): the only changes a gateway may make to a participant's message it
 // relays on a PA leg, and the transform it makes to a PAS message it built
 // itself. The gateway gathers them into its registry through the PA
@@ -536,6 +536,27 @@ func Rows() []relay.Edit {
 			Disclosure: "When a subscriber's system creates or updates a Subscription, its gateway answers with a Location " +
 				"naming the Subscription at the gateway's base for the counterpart, as a FHIR create's or update's answer " +
 				"names the resource, never at the notifier's own server. The answer names the edit in a header.",
+		},
+		{
+			ID:        relay.EditAnswerLocationRemove,
+			Name:      "answer-location-remove",
+			Legs:      []string{"cdex-attachment-submit", "coverage-eligibility", "crd-order-dispatch", "crd-order-select", "dtr-questionnaire-error-log", "dtr-questionnaire-fetch", "dtr-valueset-expand", "pas-claim", "pas-claim-inquire", "pas-claim-update"},
+			Role:      relay.RoleRecipient,
+			Direction: relay.DirectionResponse,
+			Kind:      relay.EditKindRemoveHeader,
+			Header:    "Location",
+			Precondition: "Always (not an opt-in), on a 2xx answer the recipient's system gives to a CDS Hooks request, a DTR " +
+				"operation, a prior-authorization submission, update or inquiry, a coverage eligibility request or a CDex " +
+				"attachment submission, when that answer states a Location. An answer that states none is relayed exactly.",
+			Authority: "The answering participant's own answer: the edit writes nothing, and removes only the address into " +
+				"that participant's own system at the participant boundary, which the requester cannot reach through the " +
+				"network.",
+			Disclosure: "When a payer's system answers a CDS Hooks request, a DTR operation, a prior-authorization " +
+				"submission, update or inquiry, a coverage eligibility request or a CDex attachment submission with a " +
+				"Location, the payer's gateway relays the answer without it: it names " +
+				"an address in the payer's own system, which the provider's system cannot reach through the network. The " +
+				"body is the payer's, unchanged, so its ETag is kept, and the payer's gateway's exchange record names the " +
+				"edit.",
 		},
 	}
 }

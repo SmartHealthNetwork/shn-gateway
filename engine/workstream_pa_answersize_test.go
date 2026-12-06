@@ -16,13 +16,13 @@ import (
 
 // attestedSize is the payer's gateway's attested refusal of its system's
 // answer for size.
-const attestedSize = `{"error":"` + errResponseTooLarge + `","rule":"` + RefusalRouting + `"}`
+const attestedSize = `{"error":"` + errResponseTooLarge + `","rule":"` + answerSizeRule + `"}`
 
 // The payer's system answering over what its gateway reads: the payer's
 // gateway refuses it for size at every level, never sealing or relaying it cut
 // short. It answers the Hub raw, 502 {"error":"response body too large",
-// "rule":"routing"}, attesting with X-SHN-Delivered yes that its system
-// answered, and records its own routing refusal. An answer of its own size is carried.
+// "rule":"limit"}, attesting with X-SHN-Delivered yes that its system
+// answered, and records its own limit refusal. An answer of its own size is carried.
 func TestInbound_ASystemAnswerOverTheLimitIsRefusedDelivered(t *testing.T) {
 	t.Parallel()
 	over := bytes.Repeat([]byte(" "), maxPartnerBody+1)
@@ -39,7 +39,7 @@ func TestInbound_ASystemAnswerOverTheLimitIsRefusedDelivered(t *testing.T) {
 			if p.partner.calls.Load() != 1 {
 				t.Fatalf("payer system calls %d, want the one that answered", p.partner.calls.Load())
 			}
-			wantRefusal(t, got.only(t), http.StatusBadGateway, RefusedByPayerGateway, RefusalRouting)
+			wantRefusal(t, got.only(t), http.StatusBadGateway, RefusedByPayerGateway, answerSizeRule)
 		})
 	}
 	t.Run("control", func(t *testing.T) {
@@ -71,7 +71,7 @@ func TestInbound_ASystemAnswerTooLargeToSealIsRefusedDelivered(t *testing.T) {
 	if ans.status != http.StatusBadGateway || string(bytes.TrimSpace(ans.body)) != attestedSize || ans.header.Get(HubDeliveredHeader) != "yes" {
 		t.Fatalf("answer %d delivered=%q %.200s, want the raw 502 attested delivered", ans.status, ans.header.Get(HubDeliveredHeader), ans.body)
 	}
-	wantRefusal(t, got.only(t), http.StatusBadGateway, RefusedByPayerGateway, RefusalRouting)
+	wantRefusal(t, got.only(t), http.StatusBadGateway, RefusedByPayerGateway, answerSizeRule)
 	if n := authz.n; n != 0 {
 		t.Fatalf("%d authorize calls for an answer already over the limit as sealed, want none", n)
 	}
@@ -110,7 +110,11 @@ func TestOrigination_AnAnswerRefusedAfterTheRecipientAnsweredIsDelivered(t *test
 		by, rule string
 		answer   string
 	}{
-		"payer gateway, routing":          {hub(relayed(RefusalRouting), "yes"), RefusedByPayerGateway, RefusalRouting, sizeAnswer},
+		"payer gateway, limit": {hub(relayed(RefusalLimit), "yes"), RefusedByPayerGateway, RefusalLimit, sizeAnswer},
+		// Routing: a gateway before v1.19.0's size refusal, or any gateway's
+		// refusal of its system's cross-origin redirect. The Hub relays
+		// neither's text, so it is never guessed to be size.
+		"payer gateway, routing":          {hub(relayed(RefusalRouting), "yes"), RefusedByPayerGateway, RefusalRouting, refusedAnswer},
 		"payer gateway, authority":        {hub(relayed(RefusalAuthority), "yes"), RefusedByPayerGateway, RefusalAuthority, refusedAnswer},
 		"payer gateway, no rule":          {hub(relayed(""), "yes"), RefusedByPayerGateway, ExchangeOther, refusedAnswer},
 		"payer gateway, rule outside set": {hub(relayed("size"), "yes"), RefusedByPayerGateway, ExchangeOther, refusedAnswer},
@@ -118,8 +122,8 @@ func TestOrigination_AnAnswerRefusedAfterTheRecipientAnsweredIsDelivered(t *test
 		// The payer's attachment request is answered by a provider's gateway:
 		// the party is the leg row's recipient's, never the payer's.
 		"provider gateway, the payer's attachment request": {hubOn(legCDexRequest, relayed(RefusalAuthority), "yes"), RefusedByProviderGateway, RefusalAuthority, refusedAnswer},
-		"hub":          {hub(`{"error":"`+hubReasonAnswerTooLarge+`"}`, "yes"), RefusedByHub, RefusalRouting, sizeAnswer},
-		"this gateway": {&answerLostError{cause: errResponseTooLarge, rule: RefusalRouting, tooLarge: true}, RefusedByProviderGateway, RefusalRouting, sizeAnswer},
+		"hub":          {hub(`{"error":"`+hubReasonAnswerTooLarge+`"}`, "yes"), RefusedByHub, answerSizeRule, sizeAnswer},
+		"this gateway": {&answerLostError{cause: errResponseTooLarge, rule: answerSizeRule, tooLarge: true}, RefusedByProviderGateway, answerSizeRule, sizeAnswer},
 	}
 	for _, level := range allLevels {
 		for name, row := range rows {
@@ -167,29 +171,31 @@ func TestOrigination_AnAnswerRefusedAfterTheRecipientAnsweredIsDelivered(t *test
 func TestOrigination_AnAnswerTooLargeIsTheSendersOwnRefusal(t *testing.T) {
 	for _, self := range []string{RefusedByProviderGateway, RefusedByPayerGateway} {
 		x := &exchangeRecorder{self: self}
-		x.legOutcome(&answerLostError{cause: errResponseTooLarge, rule: RefusalRouting, tooLarge: true})
-		if x.outcome != ExchangeRefused || x.party != self || x.rule != RefusalRouting {
-			t.Errorf("a %s: recorded %s by %q on %q, want refused by itself on routing", self, x.outcome, x.party, x.rule)
+		x.legOutcome(&answerLostError{cause: errResponseTooLarge, rule: answerSizeRule, tooLarge: true})
+		if x.outcome != ExchangeRefused || x.party != self || x.rule != answerSizeRule {
+			t.Errorf("a %s: recorded %s by %q on %q, want refused by itself on %s", self, x.outcome, x.party, x.rule, answerSizeRule)
 		}
 	}
 }
 
-// The requester answers a relayed routing refusal of an answer as its size
+// The requester answers a relayed limit refusal of an answer as its size
 // (relayOriginationError): that holds only while the size refusal is the one
-// refusal of an answer the recipient attests on routing. Every attested rule
+// refusal of an answer the recipient attests on limit through this table.
+// Its refusal for room (responderFailed) is attested on the same rule with a
+// wait, which the requester reads first. Every attested rule
 // is one the requester can record (relayedRule), so a fidelity entry fails
 // here until the attestation states its stage.
-func TestAnswerRefusalRules_RoutingIsTheSizeRefusalAlone(t *testing.T) {
+func TestAnswerRefusalRules_LimitIsTheSizeRefusalAlone(t *testing.T) {
 	for reason, rule := range answerRefusalRules {
-		if rule == RefusalRouting && reason != errResponseTooLarge {
-			t.Errorf("%q is attested on routing, which the requester answers as the answer's size", reason)
+		if rule == answerSizeRule && reason != errResponseTooLarge {
+			t.Errorf("%q is attested on %s, which the requester answers as the answer's size", reason, answerSizeRule)
 		}
 		if relayedRule(rule) != rule {
 			t.Errorf("%q is attested on %q, which the requester cannot record (relayedRule)", reason, rule)
 		}
 	}
-	if answerRefusalRules[errResponseTooLarge] != RefusalRouting {
-		t.Fatalf("the size refusal is attested on %q, want routing", answerRefusalRules[errResponseTooLarge])
+	if answerRefusalRules[errResponseTooLarge] != answerSizeRule {
+		t.Fatalf("the size refusal is attested on %q, want %s", answerRefusalRules[errResponseTooLarge], answerSizeRule)
 	}
 }
 
@@ -204,7 +210,7 @@ func TestPostEnvelope_AHubAnswerOverTheLimitIsRefusedForSize(t *testing.T) {
 			_, _ = w.Write(bytes.Repeat([]byte(" "), n))
 		}))
 		env := newInProcessExchange(t)
-		_, err := env.originator.postEnvelope(context.Background(), hub.Client(), hub.URL, []byte("{}"), "")
+		_, err := env.originator.postEnvelope(context.Background(), hub.Client(), hub.URL, []byte("{}"), "", shnsdk.MaxResponseBytes, nil)
 		hub.Close()
 		var lost *answerLostError
 		tooLarge := errors.As(err, &lost) && lost.tooLarge
@@ -271,6 +277,61 @@ func TestPAAnswer_ARequesterKeyNotUsableIsRefusedOnAuthentication(t *testing.T) 
 				a := p.send(t, "coverage-eligibility", "", eligibilityRequest(t, dtrFrameMember))
 				if a.status != http.StatusOK || !a.framed || tokens.Load() == 0 {
 					t.Fatalf("answer %d (framed %v) %s after %d tokens, want the answer sealed and sent", a.status, a.framed, a.body, tokens.Load())
+				}
+			})
+		}
+	}
+}
+
+// The Hub's own refusals of an answer, for its size or for room to hold it
+// (502, delivered), read the same whatever rule the Hub states beside them, so
+// a fleet across a Hub deploy reads each the same way. The network's Hub
+// states limit on both from this change; a Hub before it stated routing; one
+// before the Hub stated its members at all states none. This gateway records
+// each on limit and answers its caller from the reason and the delivered mark
+// alone. A gateway before shn-gateway v1.19.0 reads none of the three's rule
+// either (it reads the Hub's rule only beside a recipient gateway's attested
+// refusal): it records both on routing, as it always has, and answers its
+// caller as it always has, so the Hub's new statement changes neither what it
+// records nor what reaches the requester.
+func TestHubAnswerRefusals_ReadTheSameWhicheverRuleTheHubStates(t *testing.T) {
+	t.Parallel()
+	lost := "the recipient received this request and answered, but its answer was lost on the way back (" +
+		hubReasonEnvelopeBudget + "); it may have acted on the request: check its outcome before resending"
+	for _, reason := range []struct {
+		name, reason, wait, text string
+	}{
+		{"over its limit", hubReasonAnswerTooLarge, "", errResponseTooLarge},
+		{"no room to hold it", hubReasonEnvelopeBudget, "4", lost},
+	} {
+		for _, stated := range []struct{ name, members string }{
+			{"no members (a Hub before it stated them)", ``},
+			{"routing (a Hub before this change)", `,"outcome":"refused","refused_by":"hub","rule":"routing"`},
+			{"limit (the network's Hub)", `,"outcome":"refused","refused_by":"hub","rule":"limit"`},
+		} {
+			t.Run(reason.name+"/"+stated.name, func(t *testing.T) {
+				h := http.Header{}
+				if reason.wait != "" {
+					h.Set("Retry-After", reason.wait)
+				}
+				e := hubRefusal(http.StatusBadGateway, []byte(`{"error":"`+reason.reason+`"`+stated.members+`}`), "yes")
+				e.leg = "dtr-questionnaire-fetch"
+				err := withHubWait(e, h)
+
+				x := &exchangeRecorder{self: RefusedByProviderGateway}
+				x.legOutcome(err)
+				if x.outcome != ExchangeRefused || x.party != RefusedByHub || x.rule != answerSizeRule || x.rec.HubDelivered != "yes" {
+					t.Fatalf("recorded %s by %q on %q delivered %q, want refused by %s on %s, delivered yes", x.outcome, x.party, x.rule, x.rec.HubDelivered, RefusedByHub, answerSizeRule)
+				}
+
+				env := newInProcessExchange(t)
+				rec := httptest.NewRecorder()
+				if !env.originator.relayOriginationError(rec, err) {
+					t.Fatal("relayOriginationError did not answer")
+				}
+				wantDeliveredProblem(t, rec, http.StatusBadGateway, deliveredYes, "application/json", reason.text)
+				if got := rec.Header().Get("Retry-After"); got != reason.wait {
+					t.Fatalf("Retry-After %q, want %q", got, reason.wait)
 				}
 			})
 		}

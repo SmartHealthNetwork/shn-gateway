@@ -66,6 +66,7 @@ func (g *Gateway) scenarioToPend(w http.ResponseWriter, r *http.Request, scenari
 		}
 		orderRef, ok := resourceRef(res.srJSON)
 		if !ok {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": withCarriedLegs(r.Context(), "order missing id")})
 			return pendState{}, false
 		}
@@ -195,6 +196,7 @@ func (g *Gateway) scenarioToPend(w http.ResponseWriter, r *http.Request, scenari
 	}
 	pended, neededItems, err := shnsdk.ParsePendedResponse(pendedResp)
 	if err != nil || !pended {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "expected pended response")})
 		return pendState{}, false
 	}
@@ -347,6 +349,7 @@ func (g *Gateway) completeClinician(w http.ResponseWriter, r *http.Request, st p
 	// order no system held.
 	srRef, refOK := resourceRef(st.srJSON)
 	if !refOK {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "the member's open order carries no identity in the system of record")})
 		return false
 	}
@@ -388,6 +391,7 @@ func (g *Gateway) completeClinician(w http.ResponseWriter, r *http.Request, st p
 	itemJSON, err := shnsdk.BuildManualAttestedItem(linkID, score,
 		shnsdk.Attestation{NPI: npi, Text: "I attest these are my clinical findings.", When: g.cfg.Clock().Format("2006-01-02")})
 	if err != nil {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": afterLegs(r.Context(), "build manual item failed")})
 		return false
 	}
@@ -398,6 +402,7 @@ func (g *Gateway) completeClinician(w http.ResponseWriter, r *http.Request, st p
 		// but it is LOGGED: a silent "amend qr failed" cost a CloudWatch dig to learn the
 		// amend had refused an undelivered adaptive-questionnaire item.
 		log.Printf("completeClinician: amend qr failed (linkId %s): %v", linkID, err)
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": afterLegs(r.Context(), "amend qr failed")})
 		return false
 	}
@@ -407,6 +412,7 @@ func (g *Gateway) completeClinician(w http.ResponseWriter, r *http.Request, st p
 	}
 	provJSON, err := buildEvidenceProvenance("", "QuestionnaireResponse/"+uc06QRID, "http://hl7.org/fhir/sid/us-npi", npi, "", "", g.cfg.Clock())
 	if err != nil {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": afterLegs(r.Context(), "build provenance failed")})
 		return false
 	}
@@ -536,6 +542,7 @@ func (g *Gateway) completeClinician(w http.ResponseWriter, r *http.Request, st p
 	}
 	if decision.Decision == PASDecisionApproved {
 		if err := g.cfg.Store.StoreAuthNumber(srRef, decision.Parsed.PreAuthRef); err != nil {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "holder write failed (auth number)")})
 			return false
 		}
@@ -612,6 +619,7 @@ func (g *Gateway) completePatient(w http.ResponseWriter, r *http.Request, st pen
 	// order no system held.
 	srRef, refOK := resourceRef(st.srJSON)
 	if !refOK {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "the member's open order carries no identity in the system of record")})
 		return false
 	}
@@ -648,6 +656,7 @@ func (g *Gateway) completePatient(w http.ResponseWriter, r *http.Request, st pen
 	}
 	pdReq, err := json.Marshal(patientDTRRequest{LinkID: linkID, Answer: score, PatientRef: st.patientRef})
 	if err != nil {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": afterLegs(r.Context(), "build patient-dtr request failed")})
 		return false
 	}
@@ -667,6 +676,7 @@ func (g *Gateway) completePatient(w http.ResponseWriter, r *http.Request, st pen
 	}
 	var pdResp patientDTRResponse
 	if err := json.Unmarshal(pdRespJSON, &pdResp); err != nil {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "parse patient-dtr response failed")})
 		return false
 	}
@@ -676,6 +686,7 @@ func (g *Gateway) completePatient(w http.ResponseWriter, r *http.Request, st pen
 	amendedQR, err := amendedSource.buildAtLine(st.dtrLine)
 	if err != nil {
 		log.Printf("completePatient: amend qr failed (linkId %s): %v", linkID, err)
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": afterLegs(r.Context(), "amend qr failed")})
 		return false
 	}
@@ -686,6 +697,7 @@ func (g *Gateway) completePatient(w http.ResponseWriter, r *http.Request, st pen
 	// Provenance attributes the patient-authored QR to the PATIENT (FR-32, source=patient).
 	provJSON, err := shnsdk.BuildProvenanceRecord(shnsdk.ProvenanceInputs{Target: "QuestionnaireResponse/" + uc07QRID, Agent: st.patientRef, Recorded: g.cfg.Clock()})
 	if err != nil {
+		exchangeOf(r.Context()).answerUnusable()
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": afterLegs(r.Context(), "build provenance failed")})
 		return false
 	}
@@ -820,6 +832,7 @@ func (g *Gateway) completePatient(w http.ResponseWriter, r *http.Request, st pen
 	}
 	if decision.Decision == PASDecisionApproved {
 		if err := g.cfg.Store.StoreAuthNumber(srRef, decision.Parsed.PreAuthRef); err != nil {
+			exchangeOf(r.Context()).answerUnusable()
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": afterLegs(r.Context(), "holder write failed (auth number)")})
 			return false
 		}
@@ -899,7 +912,8 @@ func (g *Gateway) handleUC06Complete(w http.ResponseWriter, r *http.Request) {
 	}
 	st, ok := g.loadPending(body.ResumeToken)
 	if !ok || st.scenario != "uc06" {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": afterLegs(r.Context(), "no such pending scenario")})
+		exchangeOf(r.Context()).refusedFor(RefusalRouting, reasonScenarioNoPendingScenario)
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": afterLegs(r.Context(), string(reasonScenarioNoPendingScenario))})
 		return
 	}
 	r = r.WithContext(withFindingContext(r.Context(), findingContext{
@@ -926,7 +940,8 @@ func (g *Gateway) handleUC07Complete(w http.ResponseWriter, r *http.Request) {
 	}
 	st, ok := g.loadPending(body.ResumeToken)
 	if !ok || st.scenario != "uc07" {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": afterLegs(r.Context(), "no such pending scenario")})
+		exchangeOf(r.Context()).refusedFor(RefusalRouting, reasonScenarioNoPendingScenario)
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": afterLegs(r.Context(), string(reasonScenarioNoPendingScenario))})
 		return
 	}
 	r = r.WithContext(withFindingContext(r.Context(), findingContext{

@@ -3,7 +3,7 @@
 What a real HAPI validator lane answered. The warm and error recordings were captured again on
 2026-11-28 from three local HAPI FHIR 9.0.0 validator lanes (`hapiproject/hapi` `v9.0.0-1`), one
 each for the 2.0, 2.1 and 2.2 contract lines, each freshly restarted: each recording's own
-requests, re-sent in recorded order by a replay script (the warm-up corpus first, on the fresh
+requests, re-sent to the lane in recorded order (the warm-up corpus first, on the fresh
 lane), with the answers kept as the lane sent them. The earlier captures were through an
 exact-bytes recording proxy: the warm recordings on 2026-10-19 from HAPI FHIR 8.12.0 lanes, once
 the PDex IG had left the lanes, and the error recordings on 2026-09-26 from HAPI FHIR 8.10.0 lanes.

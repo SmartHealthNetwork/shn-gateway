@@ -101,7 +101,7 @@ func TestSignedContentSubscriptionSealExemption(t *testing.T) {
 		}, false},
 	}
 	for _, id := range EditIDs() {
-		if _, exempt := signedExempt[id]; exempt || slices.Contains(TransformEditIDs(), id) || slices.Contains(headerEdits, id) || slices.Contains(queryEdits, id) {
+		if _, exempt := signedExempt[id]; exempt || slices.Contains(TransformEditIDs(), id) || slices.Contains(headerEdits, id) || slices.Contains(queryEdits, id) || slices.Contains(headerRemovals, id) {
 			continue
 		}
 		rows = append(rows, row{"other edit " + string(id) + " removing the header", b, id, func(d *Document) []Op {
